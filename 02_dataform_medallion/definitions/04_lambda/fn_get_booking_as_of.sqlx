@@ -1,0 +1,59 @@
+config {
+  type: "operations",
+  schema: "silver_conformed",
+  name: "fn_get_booking_as_of",
+  description: "Table-Valued Function (TVF) to reconstruct exact point-in-time booking state at any target timestamp from stream inception onwards.",
+  hasOutput: true,
+  dependencies: ["stg_bkg_master"],
+  tags: ["lambda"]
+}
+
+-- ==============================================================================
+-- Ad-Hoc Point-in-Time Replay TVF vs. Pre-Materialized SCD Type 2 & Snapshots
+--
+-- Use `fn_get_booking_as_of(as_of_time)` for ad-hoc single-booking legal,
+-- customs, or billing dispute replay at arbitrary millisecond precision without
+-- scanning pre-built snapshots.
+--
+-- For recurring BI trend dashboards, multi-day cohort reporting, or backfillable
+-- end-of-day inventory reporting, query `silver_conformed.dim_booking_scd2` or
+-- `gold_marts.fct_booking_daily_snapshot` (Silver SCD2 + Calendar Date Spine).
+-- ==============================================================================
+
+CREATE OR REPLACE TABLE FUNCTION `${constants.PROJECT_ID}.${constants.SILVER_DATASET}.fn_get_booking_as_of`(as_of_time TIMESTAMP) AS
+WITH ranked AS (
+  SELECT
+    *,
+    ROW_NUMBER() OVER (
+      PARTITION BY booking_no
+      ORDER BY
+        datastream_metadata.source_timestamp DESC,
+        ${cdc_helpers.zeroPadLsnSql("datastream_metadata.change_sequence_number")} DESC,
+        ${cdc_helpers.changeTypeRankSql("datastream_metadata.change_type")} DESC
+    ) AS _rn
+  FROM
+    `${constants.PROJECT_ID}.${constants.SILVER_DATASET}.stg_bkg_master`
+  WHERE
+    TIMESTAMP_MILLIS(datastream_metadata.source_timestamp) <= as_of_time
+)
+SELECT
+  booking_no,
+  booking_status_code,
+  booking_office_code,
+  customer_country_code,
+  customer_sequence_no,
+  por_code,
+  pol_code,
+  pod_code,
+  del_code,
+  vessel_code,
+  voyage_no,
+  direction_code,
+  booking_created_at,
+  booking_updated_at,
+  TIMESTAMP_MILLIS(datastream_metadata.source_timestamp) AS state_as_of_timestamp
+FROM
+  ranked
+WHERE
+  _rn = 1
+  AND (datastream_metadata.change_type IS NULL OR datastream_metadata.change_type NOT IN ('DELETE', 'UPDATE-DELETE'));

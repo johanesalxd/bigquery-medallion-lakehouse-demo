@@ -1,0 +1,23 @@
+config {
+  type: "view",
+  schema: "looker_sim",
+  name: "v_turn_time_sla_pdt",
+  description: "Looker Simulation: Legitimate PDT View pre-aggregating turn-time SLA metrics by booking office and month.",
+  tags: ["looker_sim"]
+}
+
+SELECT
+  booking_office_code,
+  DATE_TRUNC(booking_date, MONTH) AS booking_month,
+  COUNT(booking_no) AS total_bookings_handled,
+  COUNTIF(sla_target_met_bool = TRUE) AS bookings_within_2h_sla,
+  COUNTIF(sla_target_met_bool = FALSE) AS bookings_breached_sla,
+  ROUND(COUNTIF(sla_target_met_bool = TRUE) / COUNT(booking_no) * 100.0, 2) AS sla_adherence_rate_pct,
+  ROUND(AVG(turnaround_time_hours), 2) AS avg_turnaround_hours,
+  SUM(total_teu) AS total_teu_shipped,
+  CURRENT_TIMESTAMP() AS simulated_pdt_materialized_at
+FROM
+  ${ref("fct_booking_turn_time")}
+GROUP BY
+  booking_office_code,
+  booking_month

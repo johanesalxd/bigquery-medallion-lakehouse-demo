@@ -1,0 +1,186 @@
+# ==============================================================================
+# dataform_multi_spoke_configs.tf.example
+# Reference Terraform: Multi-Spoke Dataform Release & Workflow Orchestration
+#
+# PURPOSE:
+# Demonstrates how a single Dataform repository scales cleanly across 10+ domain
+# squads (Booking, Demurrage, AR, Mobile, etc.) using:
+#   1. Environment-isolated Release Configs (`dev` vs `prod` compilation overrides).
+#   2. Hub-first Workflow Serialization: `wf_hub_shared_silver` runs shared
+#      `staging`, `intermediate`, and `silver` tables first (at :00 / :30).
+#   3. Tag-scoped Spoke Workflow Configs (`spoke_booking`, `spoke_demurrage`,
+#      `spoke_ar`, `spoke_mobile`) with `transitive_dependencies_included = false`
+#      so domain spokes NEVER concurrently rebuild shared Silver tables (triggered
+#      after Hub completion via Cloud Workflows / Cloud Composer or staggered at :10).
+#
+# SCALING BEYOND ~1,000 ACTIONS (HUB-AND-SPOKE FEDERATION):
+#   - Below ~1,000 Dataform actions: A single monorepo with `CODEOWNERS` +
+#     Hub-serialized tag-scoped `google_dataform_repository_workflow_config` gives
+#     full cross-domain DAG visibility with zero cross-repo coordination overhead.
+#   - Past ~1,000 actions (or strict blast-radius isolation): Split into
+#     **1 Central Hub + One-Way Domain Spokes**. The Central Hub publishes
+#     `00_bronze`, `00_udfs`, `01_staging`, `02_intermediate`, and `02_silver`;
+#     each Domain Spoke repo consumes Hub tables via BigQuery `type: "declaration"`
+#     sources.
+#   - NEVER introduce two-way `Spoke <-> Spoke` dependencies (creates cross-repo
+#     cycles and unresolvable deployment deadlocks).
+#   - NEVER point Dataform execution Service Accounts at BigQuery Sharing
+#     (Analytics Hub) linked datasets configured with `restrict_query_result = true`
+#     — BigQuery rejects CTAS/INSERT/MERGE writes from restricted linked views.
+#
+# NOTE:
+# Provided as an architectural reference (.tf.example). Rename to `.tf` and wire
+# `google_dataform_repository.medallion_repo` + per-spoke service accounts in prod.
+# ==============================================================================
+
+# ------------------------------------------------------------------------------
+# 1. Release Configs (Dev vs. Prod Compilation Overrides)
+# ------------------------------------------------------------------------------
+resource "google_dataform_repository_release_config" "dev" {
+  provider   = google-beta
+  project    = var.project_id
+  region     = var.region
+  repository = "acme-lakehouse-dataform"
+  name       = "dev-release"
+
+  git_commitish = "develop"
+  cron_schedule = "0 * * * *" # Hourly dev compilation refresh
+  time_zone     = "Asia/Singapore"
+
+  code_compilation_config {
+    default_database = var.project_id
+    default_location = var.region
+    schema_suffix    = "dev"
+    table_prefix     = "dev_"
+  }
+}
+
+resource "google_dataform_repository_release_config" "prod" {
+  provider   = google-beta
+  project    = var.project_id
+  region     = var.region
+  repository = "acme-lakehouse-dataform"
+  name       = "prod-release"
+
+  git_commitish = "main"
+  cron_schedule = "0 2 * * *" # Daily 02:00 SGT release snapshot (or triggered via CI/CD)
+  time_zone     = "Asia/Singapore"
+
+  code_compilation_config {
+    default_database = var.project_id
+    default_location = var.region
+  }
+}
+
+# ------------------------------------------------------------------------------
+# 2. Central Hub Workflow (Runs Shared Staging -> Intermediate -> Silver First)
+# ------------------------------------------------------------------------------
+# Note: Shared UDFs (`udfs`) use `CREATE FUNCTION IF NOT EXISTS` so scheduled
+# Hub runs never terminate active Continuous Queries.
+resource "google_dataform_repository_workflow_config" "wf_hub_shared_silver" {
+  provider       = google-beta
+  project        = var.project_id
+  region         = var.region
+  repository     = "acme-lakehouse-dataform"
+  name           = "wf-hub-shared-silver"
+  release_config = google_dataform_repository_release_config.prod.id
+
+  cron_schedule = "0,30 * * * *" # Runs at :00 and :30 before domain spokes
+  time_zone     = "Asia/Singapore"
+
+  invocation_config {
+    included_tags                            = ["staging", "intermediate", "silver"]
+    transitive_dependencies_included         = false
+    transitive_dependents_included           = false
+    fully_refresh_incremental_tables_enabled = false
+  }
+}
+
+# ------------------------------------------------------------------------------
+# 3. Per-Spoke Workflow Configs (Tag-Scoped Gold Marts Only; Hub-Serialized)
+# ------------------------------------------------------------------------------
+# All domain spokes set `transitive_dependencies_included = false` so they
+# build only their own domain Gold Marts after `wf_hub_shared_silver` finishes
+# (via Cloud Workflows / Composer event trigger or staggered cron schedule)
+# without racing to concurrently rebuild shared Silver tables.
+# ------------------------------------------------------------------------------
+resource "google_dataform_repository_workflow_config" "spoke_booking" {
+  provider       = google-beta
+  project        = var.project_id
+  region         = var.region
+  repository     = "acme-lakehouse-dataform"
+  name           = "wf-spoke-booking"
+  release_config = google_dataform_repository_release_config.prod.id
+
+  cron_schedule = "10 * * * *" # Staggered after Hub :00 (or triggered via Cloud Workflows)
+  time_zone     = "Asia/Singapore"
+
+  invocation_config {
+    included_tags                            = ["spoke_booking"]
+    transitive_dependencies_included         = false
+    transitive_dependents_included           = false
+    fully_refresh_incremental_tables_enabled = false
+    # In production, bind a least-privilege per-spoke Service Account:
+    # service_account = google_service_account.sa_spoke_booking.email
+  }
+}
+
+resource "google_dataform_repository_workflow_config" "spoke_demurrage" {
+  provider       = google-beta
+  project        = var.project_id
+  region         = var.region
+  repository     = "acme-lakehouse-dataform"
+  name           = "wf-spoke-demurrage"
+  release_config = google_dataform_repository_release_config.prod.id
+
+  cron_schedule = "10,40 * * * *" # Staggered after Hub :00 / :30
+  time_zone     = "Asia/Singapore"
+
+  invocation_config {
+    included_tags                            = ["spoke_demurrage"]
+    transitive_dependencies_included         = false
+    transitive_dependents_included           = false
+    fully_refresh_incremental_tables_enabled = false
+    # service_account = google_service_account.sa_spoke_demurrage.email
+  }
+}
+
+resource "google_dataform_repository_workflow_config" "spoke_ar" {
+  provider       = google-beta
+  project        = var.project_id
+  region         = var.region
+  repository     = "acme-lakehouse-dataform"
+  name           = "wf-spoke-ar"
+  release_config = google_dataform_repository_release_config.prod.id
+
+  cron_schedule = "10 * * * *"
+  time_zone     = "Asia/Singapore"
+
+  invocation_config {
+    included_tags                            = ["spoke_ar"]
+    transitive_dependencies_included         = false
+    transitive_dependents_included           = false
+    fully_refresh_incremental_tables_enabled = false
+    # service_account = google_service_account.sa_spoke_ar.email
+  }
+}
+
+resource "google_dataform_repository_workflow_config" "spoke_mobile" {
+  provider       = google-beta
+  project        = var.project_id
+  region         = var.region
+  repository     = "acme-lakehouse-dataform"
+  name           = "wf-spoke-mobile"
+  release_config = google_dataform_repository_release_config.prod.id
+
+  cron_schedule = "10 * * * *"
+  time_zone     = "Asia/Singapore"
+
+  invocation_config {
+    included_tags                            = ["spoke_mobile"]
+    transitive_dependencies_included         = false
+    transitive_dependents_included           = false
+    fully_refresh_incremental_tables_enabled = false
+    # service_account = google_service_account.sa_spoke_mobile.email
+  }
+}

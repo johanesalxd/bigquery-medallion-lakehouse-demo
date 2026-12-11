@@ -1,0 +1,40 @@
+config {
+  type: "table",
+  schema: "silver_conformed",
+  name: "fct_mobile_downloads",
+  description: "Conformed mobile downloads fact table capturing App Store daily installation metrics by platform and country (separating grain to prevent fan-out).",
+  bigquery: {
+    partitionBy: "download_date",
+    clusterBy: ["country_code", "platform"]
+  },
+  assertions: {
+    uniqueKey: ["download_id"],
+    nonNull: ["download_id", "download_date", "country_code", "platform"],
+    rowConditions: [
+      "android_download_count + ios_download_count + apk_download_count = download_count"
+    ]
+  },
+  tags: ["silver", "mobile_app"]
+}
+
+WITH dedup_downloads AS (
+  ${cdc_helpers.deduplicateCDC(ref("stg_app_downloads"), ["download_id"])}
+)
+
+SELECT
+  d.download_id,
+  d.download_date,
+  d.country_code,
+  COALESCE(c.country_name, 'UNKNOWN') AS country_name,
+  COALESCE(c.rhq_code, 'UNKNOWN') AS rhq_code,
+  d.platform,
+  d.download_count,
+  CASE WHEN d.platform = 'android' THEN d.download_count ELSE 0 END AS android_download_count,
+  CASE WHEN d.platform = 'ios' THEN d.download_count ELSE 0 END AS ios_download_count,
+  CASE WHEN d.platform IN ('apk', 'apk_china') THEN d.download_count ELSE 0 END AS apk_download_count,
+  d.ingested_at,
+  d.datastream_metadata.source_timestamp AS cdc_source_timestamp
+FROM
+  dedup_downloads d
+LEFT JOIN
+  ${ref("dim_country")} c ON d.country_code = c.country_code

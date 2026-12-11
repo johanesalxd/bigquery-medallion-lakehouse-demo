@@ -1,0 +1,174 @@
+config {
+  type: "table",
+  schema: "silver_conformed",
+  name: "dim_booking_scd2",
+  description: "Pattern 3 (SCD Type 2 Effective-Dated History): Physical slowly changing dimension preserving every non-noop valid-time booking state version from append-only Bronze CDC, with clean DELETE tombstone closure.",
+  bigquery: {
+    partitionBy: "DATE(valid_from)",
+    clusterBy: ["booking_no", "is_current"]
+  },
+  assertions: {
+    uniqueKey: ["booking_version_sk"],
+    nonNull: ["booking_version_sk", "booking_no", "valid_from"]
+  },
+  tags: ["silver", "scd2"]
+}
+
+-- ==============================================================================
+-- Silver Pattern 3: Physical SCD Type 2 Effective-Dated History
+--
+-- Use When: Compliance, dispute audits, or idempotent daily snapshots require
+-- querying exact historical attribute intervals `[valid_from, valid_to)`.
+--
+-- Key Engineering Invariants:
+--   1. Excludes `UPDATE-DELETE` before-images before ordering.
+--   2. Orders chronologically per `booking_no` by `source_timestamp ASC`, zero-padded
+--      WAL LSN (`cdc_helpers.zeroPadLsnSql`), and `change_type` rank ASC.
+--   3. Deduplicates same-millisecond bursts (`QUALIFY ROW_NUMBER() = 1` per
+--      `(booking_no, event_ts)`) so `valid_from` is strictly monotonic and never
+--      produces zero-width `[T, T)` intervals or duplicate `booking_version_sk`s.
+--   4. Collapses consecutive identical business states (`LAG(...)` over
+--      `TO_JSON_STRING(STRUCT(...))`) so no-op updates do not bloat history.
+--   5. Closes prior active versions at `T_del` via `LEAD(event_ts)` when a `DELETE`
+--      tombstone arrives, then filters `WHERE NOT is_delete_event` so deleted
+--      bookings carry zero open `is_current = TRUE` rows.
+--
+-- Production Scale Note:
+--   This boilerplate uses `type: "table"` for sandbox clarity; multi-TB
+--   production deployments convert this model to an incremental merge scoped to
+--   `booking_no` keys modified since `watermark_ts` (recomputing intervals only
+--   for touched business keys).
+-- ==============================================================================
+
+WITH ordered_events AS (
+  SELECT
+    booking_no,
+    booking_status_code,
+    booking_office_code,
+    CONCAT(customer_country_code, '-', CAST(customer_sequence_no AS STRING)) AS customer_id,
+    CONCAT(shipper_country_code, '-', CAST(shipper_sequence_no AS STRING)) AS shipper_id,
+    CONCAT(consignee_country_code, '-', CAST(consignee_sequence_no AS STRING)) AS consignee_id,
+    por_code,
+    pol_code,
+    pod_code,
+    del_code,
+    vessel_code,
+    voyage_no,
+    booking_created_at,
+    booking_updated_at,
+    TIMESTAMP_MILLIS(datastream_metadata.source_timestamp) AS event_ts,
+    ${cdc_helpers.zeroPadLsnSql("datastream_metadata.change_sequence_number")} AS padded_lsn,
+    ${cdc_helpers.changeTypeRankSql("datastream_metadata.change_type")} AS change_type_rank,
+    COALESCE(datastream_metadata.change_type, 'INSERT') = 'DELETE' AS is_delete_event,
+    datastream_metadata.source_timestamp AS cdc_source_timestamp
+  FROM
+    ${ref("stg_bkg_master")}
+  WHERE
+    COALESCE(datastream_metadata.change_type, 'INSERT') != 'UPDATE-DELETE'
+  QUALIFY
+    ROW_NUMBER() OVER (
+      PARTITION BY booking_no, TIMESTAMP_MILLIS(datastream_metadata.source_timestamp)
+      ORDER BY
+        ${cdc_helpers.zeroPadLsnSql("datastream_metadata.change_sequence_number")} DESC,
+        ${cdc_helpers.changeTypeRankSql("datastream_metadata.change_type")} DESC
+    ) = 1
+),
+
+state_fingerprinted AS (
+  SELECT
+    *,
+    TO_JSON_STRING(
+      STRUCT(
+        booking_status_code,
+        booking_office_code,
+        customer_id,
+        shipper_id,
+        consignee_id,
+        vessel_code,
+        voyage_no,
+        por_code,
+        pol_code,
+        pod_code,
+        del_code,
+        is_delete_event
+      )
+    ) AS state_fingerprint
+  FROM
+    ordered_events
+),
+
+state_transitions AS (
+  SELECT
+    *,
+    LAG(state_fingerprint) OVER (
+      PARTITION BY booking_no
+      ORDER BY event_ts ASC, padded_lsn ASC
+    ) AS prev_state_fingerprint
+  FROM
+    state_fingerprinted
+),
+
+collapsed_states AS (
+  SELECT
+    * EXCEPT(state_fingerprint, prev_state_fingerprint)
+  FROM
+    state_transitions
+  WHERE
+    prev_state_fingerprint IS NULL
+    OR state_fingerprint != prev_state_fingerprint
+),
+
+versioned AS (
+  SELECT
+    TO_HEX(SHA256(CONCAT(booking_no, '|', CAST(UNIX_MICROS(event_ts) AS STRING)))) AS booking_version_sk,
+    booking_no,
+    booking_status_code,
+    ${domain_rules.bookingStatusDesc("booking_status_code")} AS booking_status_desc,
+    booking_office_code,
+    customer_id,
+    shipper_id,
+    consignee_id,
+    por_code,
+    pol_code,
+    pod_code,
+    del_code,
+    vessel_code,
+    voyage_no,
+    booking_created_at,
+    booking_updated_at,
+    event_ts AS valid_from,
+    LEAD(event_ts) OVER (
+      PARTITION BY booking_no
+      ORDER BY event_ts ASC, padded_lsn ASC
+    ) AS valid_to,
+    is_delete_event,
+    cdc_source_timestamp
+  FROM
+    collapsed_states
+)
+
+SELECT
+  booking_version_sk,
+  booking_no,
+  booking_status_code,
+  booking_status_desc,
+  booking_office_code,
+  customer_id,
+  shipper_id,
+  consignee_id,
+  por_code,
+  pol_code,
+  pod_code,
+  del_code,
+  vessel_code,
+  voyage_no,
+  booking_created_at,
+  booking_updated_at AS version_source_updated_at, -- Source update timestamp of the CDC event that opened this version
+  valid_from,
+  valid_to,
+  valid_to IS NULL AS is_current,
+  cdc_source_timestamp
+FROM
+  versioned
+WHERE
+  NOT is_delete_event

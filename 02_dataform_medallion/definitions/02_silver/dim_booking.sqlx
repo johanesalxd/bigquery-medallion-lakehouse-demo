@@ -1,0 +1,40 @@
+config {
+  type: "table",
+  schema: "silver_conformed",
+  name: "dim_booking",
+  description: "Conformed Type 1 latest-state booking dimension consuming int_booking_ecm_enriched and shared domain_rules status descriptions.",
+  assertions: {
+    uniqueKey: ["booking_no"],
+    nonNull: ["booking_no", "booking_office_code"]
+  },
+  tags: ["silver"]
+}
+
+SELECT
+  booking_no,
+  booking_status_code,
+  ${domain_rules.bookingStatusDesc("booking_status_code")} AS booking_status_desc,
+  booking_office_code,
+  customer_id,
+  shipper_id,
+  consignee_id,
+  por_code,
+  pol_code,
+  pod_code,
+  del_code,
+  receive_term_code,
+  delivery_term_code,
+  vessel_code,
+  voyage_no,
+  direction_code,
+  external_request_no,
+  request_channel_code,
+  upload_status_code,
+  booking_created_at,
+  booking_updated_at,
+  external_request_at,
+  turnaround_time_hours,
+  sla_target_met_bool,
+  cdc_source_timestamp
+FROM
+  ${ref("int_booking_ecm_enriched")}

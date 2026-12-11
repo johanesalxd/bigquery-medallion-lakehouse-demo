@@ -1,0 +1,7 @@
+config {
+  type: "declaration",
+  database: dataform.projectConfig.defaultDatabase,
+  schema: "bronze_cdc",
+  name: "public_tide_ar_his",
+  description: "Raw append-only CDC stream from Cloud SQL for TIDE AR invoice history."
+}

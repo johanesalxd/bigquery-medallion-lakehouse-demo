@@ -1,0 +1,55 @@
+config {
+  type: "table",
+  schema: "silver_conformed",
+  name: "fct_ar_receivables",
+  description: "Conformed Accounts Receivable fact capturing invoice issuance, payment crediting, and overdue aging buckets.",
+  bigquery: {
+    partitionBy: "DATE(invoice_issued_at)",
+    clusterBy: ["office_code", "outstanding_status_code"]
+  },
+  assertions: {
+    uniqueKey: ["invoice_key"],
+    nonNull: ["invoice_key", "booking_no"]
+  },
+  tags: ["silver"]
+}
+
+WITH dedup_ar AS (
+  ${cdc_helpers.deduplicateCDC(ref("stg_ar_his"), ["invoice_no", "invoice_sequence_no"])}
+)
+
+SELECT
+  CONCAT(invoice_no, '-', CAST(invoice_sequence_no AS STRING)) AS invoice_key,
+  invoice_no,
+  invoice_sequence_no,
+  booking_no,
+  bill_of_lading_no,
+  CONCAT(customer_country_code, '-', CAST(customer_sequence_no AS STRING)) AS customer_id,
+  office_code,
+  invoice_currency_code,
+  invoice_total_amount,
+  credited_amount,
+  balance_amount,
+  invoice_issued_at,
+  invoice_due_at,
+  interface_at,
+  interface_no,
+  outstanding_status_code,
+  CASE outstanding_status_code
+    WHEN 'O' THEN 'Outstanding'
+    WHEN 'C' THEN 'Closed / Fully Paid'
+    WHEN 'D' THEN 'Disputed'
+    WHEN 'W' THEN 'Written Off'
+    ELSE 'Unknown'
+  END AS outstanding_status_desc,
+  GREATEST(0, DATE_DIFF(CURRENT_DATE(), DATE(invoice_due_at), DAY)) AS days_overdue,
+  CASE
+    WHEN outstanding_status_code = 'C' THEN 'Settled'
+    WHEN DATE_DIFF(CURRENT_DATE(), DATE(invoice_due_at), DAY) <= 0 THEN 'Current (Not Due)'
+    WHEN DATE_DIFF(CURRENT_DATE(), DATE(invoice_due_at), DAY) BETWEEN 1 AND 30 THEN '1-30 Days Overdue'
+    WHEN DATE_DIFF(CURRENT_DATE(), DATE(invoice_due_at), DAY) BETWEEN 31 AND 60 THEN '31-60 Days Overdue'
+    ELSE '60+ Days Overdue'
+  END AS aging_bucket,
+  datastream_metadata.source_timestamp AS cdc_source_timestamp
+FROM
+  dedup_ar

@@ -1,0 +1,20 @@
+config {
+  type: "view",
+  schema: "silver_conformed",
+  name: "stg_user_lm",
+  description: "Staging view mapping TIDE customer legal master to canonical columns for 5-minute schema swappability.",
+  tags: ["staging"]
+}
+
+SELECT
+  cust_cnt_cd AS customer_country_code,
+  CAST(cust_seq AS INT64) AS customer_sequence_no,
+  cust_lgl_eng_nm AS customer_legal_name,
+  cust_loc_cd AS customer_location_code,
+  cust_rgst_no AS customer_registration_no,
+  delt_flg AS is_deleted_flag,
+  TIMESTAMP(cre_dt) AS created_at,
+  TIMESTAMP(upd_dt) AS updated_at,
+  datastream_metadata
+FROM
+  ${ref("public_tide_user_lm")}

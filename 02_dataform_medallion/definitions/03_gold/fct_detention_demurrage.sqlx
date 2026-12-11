@@ -1,0 +1,57 @@
+config {
+  type: "table",
+  schema: "gold_marts",
+  name: "fct_detention_demurrage",
+  description: "Star-schema Gold Mart for Detention & Demurrage. Demonstrates the Shift-Left join pattern: pre-aggregating entities upstream in Dataform to prevent runtime LookML join explosions. Strictly RLS-free in storage for BI Engine full acceleration.",
+  bigquery: {
+    partitionBy: "ft_cmnc_date",
+    clusterBy: ["customer_country_code", "pod_code", "charge_status_code"]
+  },
+  tags: ["gold", "spoke_demurrage"]
+}
+
+SELECT
+  c.charge_id,
+  c.booking_no,
+  c.bill_of_lading_no,
+  c.container_no,
+  cntr.container_type_size_code,
+  cntr.container_category_desc,
+  b.booking_office_code,
+  b.customer_id,
+  cust.customer_legal_name,
+  cust.customer_country_code,
+  b.pol_code,
+  b.pod_code,
+  b.vessel_code,
+  b.voyage_no,
+  c.tariff_code,
+  c.location_division_code,
+  c.from_yard_code,
+  c.from_movement_at,
+  c.to_yard_code,
+  c.to_movement_at,
+  c.free_time_days,
+  c.free_time_commence_at,
+  DATE(c.free_time_commence_at) AS ft_cmnc_date,
+  c.free_time_end_at,
+  c.overdue_days,
+  c.currency_code,
+  c.basic_tariff_amount,
+  c.system_discount_amount,
+  c.manual_waiver_discount_amount,
+  c.net_billed_amount,
+  c.charge_status_code,
+  c.charge_status_desc,
+  c.waiver_status,
+  c.waiver_approved_by,
+  c.waiver_approved_at,
+  CURRENT_TIMESTAMP() AS mart_refreshed_at
+FROM
+  ${ref("fct_demurrage_charges")} c
+INNER JOIN
+  ${ref("dim_booking")} b ON c.booking_no = b.booking_no
+LEFT JOIN
+  ${ref("dim_container")} cntr ON c.booking_no = cntr.booking_no AND c.container_no = cntr.container_no
+LEFT JOIN
+  ${ref("dim_customer")} cust ON b.customer_id = cust.customer_id

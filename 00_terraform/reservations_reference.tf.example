@@ -1,0 +1,85 @@
+# ==============================================================================
+# reservations_reference.tf.example
+# Reference Terraform Architecture: BigQuery Enterprise Slot Isolation.
+#
+# PURPOSE:
+# Demonstrates physical compute isolation between Scheduled Batch ETL (Path A),
+# Interactive Looker BI (Path A/B), and Continuous Query Streaming (Path C).
+#
+# CRITICAL BIGQUERY EDITIONS RULE:
+# BigQuery strictly prohibits mixing `job_type = "CONTINUOUS"` assignments with
+# other job types (`QUERY`, `PIPELINE`) within the same reservation.
+# Therefore, compute separation between Streaming and Batch is enforced physically
+# by the BigQuery control plane, rather than being a soft convention.
+#
+# NOTE:
+# This file is provided as an architectural reference (.tf.example).
+# In production, rename to .tf and ensure BigQuery Enterprise / Enterprise Plus
+# capacity commitments are provisioned in your billing project.
+# ==============================================================================
+
+# ------------------------------------------------------------------------------
+# 1. BATCH & BI ENGINE RESERVATION (Dataform & Looker)
+# ------------------------------------------------------------------------------
+# Dedicated slot pool for scheduled Dataform transformations, dbt/Data Fusion
+# legacy pipelines, and Looker BI dashboard queries.
+# ------------------------------------------------------------------------------
+
+resource "google_bigquery_reservation" "batch_and_bi_slots" {
+  name              = "res-batch-and-bi"
+  location          = var.region
+  project           = var.project_id
+  edition           = "ENTERPRISE"
+  slot_capacity     = 100
+  ignore_idle_slots = false
+
+  autoscale {
+    max_slots = 300
+  }
+}
+
+# Assignment for Interactive Queries (Looker BI dashboards, ad-hoc analyst SQL)
+resource "google_bigquery_reservation_assignment" "looker_bi_queries" {
+  reservation = google_bigquery_reservation.batch_and_bi_slots.id
+  assignee    = "projects/${var.project_id}"
+  job_type    = "QUERY"
+}
+
+# Assignment for Scheduled Pipelines (Dataform scheduled runs, batch ETL)
+resource "google_bigquery_reservation_assignment" "dataform_batch_pipelines" {
+  reservation = google_bigquery_reservation.batch_and_bi_slots.id
+  assignee    = "projects/${var.project_id}"
+  job_type    = "PIPELINE"
+}
+
+# ------------------------------------------------------------------------------
+# 2. CONTINUOUS STREAMING RESERVATION (Continuous Queries & Reverse ETL)
+# ------------------------------------------------------------------------------
+# Isolated slot pool dedicated exclusively to BigQuery Continuous Queries
+# (`bq query --continuous=true`).
+#
+# Ensures high-velocity 24x7 streaming alerts and table-to-table replication sinks
+# NEVER starve Looker executive dashboards or suffer backpressure during massive
+# batch Gold mart rebuilds.
+# ------------------------------------------------------------------------------
+
+resource "google_bigquery_reservation" "continuous_streaming_slots" {
+  name              = "res-continuous-streaming"
+  location          = var.region
+  project           = var.project_id
+  edition           = "ENTERPRISE"
+  slot_capacity     = 100
+  ignore_idle_slots = true # Isolate streaming workloads completely
+
+  autoscale {
+    max_slots = 200
+  }
+}
+
+# Assignment for Continuous Queries (Streaming alerts, hot table sinks, reverse ETL)
+# Note: CONTINUOUS job_type requires its own dedicated reservation.
+resource "google_bigquery_reservation_assignment" "continuous_streaming_pipeline" {
+  reservation = google_bigquery_reservation.continuous_streaming_slots.id
+  assignee    = "projects/${var.project_id}"
+  job_type    = "CONTINUOUS"
+}

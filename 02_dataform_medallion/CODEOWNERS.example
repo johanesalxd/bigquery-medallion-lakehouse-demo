@@ -1,0 +1,31 @@
+# ==============================================================================
+# CODEOWNERS.example — Multi-Spoke Dataform Repository Governance
+#
+# Illustrative placeholder GitHub team handles (`@example-org/<team>`).
+# Copy to `.github/CODEOWNERS` and replace `@example-org/*` with your GitHub
+# organization's actual team slugs when operating a shared Dataform monorepo.
+# Enforces mandatory platform review on shared contracts, UDFs, and conformed
+# Silver entities while allowing autonomous domain velocity on Gold marts.
+# ==============================================================================
+
+# Global fallback & Dataform project configuration
+*                                                   @example-org/data-platform-leads
+/02_dataform_medallion/workflow_settings.yaml       @example-org/data-platform-leads
+/02_dataform_medallion/includes/                    @example-org/data-platform-leads
+
+# Shared Bronze, UDFs, Staging, Intermediate, and Conformed Silver Hub
+/02_dataform_medallion/definitions/00_bronze/       @example-org/data-platform-leads
+/02_dataform_medallion/definitions/00_udfs/         @example-org/data-platform-leads
+/02_dataform_medallion/definitions/01_staging/      @example-org/data-platform-leads
+/02_dataform_medallion/definitions/02_intermediate/ @example-org/data-platform-leads
+/02_dataform_medallion/definitions/02_silver/       @example-org/data-platform-leads
+
+# Real-Time Lambda & Looker Simulation Views
+/02_dataform_medallion/definitions/04_lambda/       @example-org/data-platform-leads @example-org/streaming-sre
+/02_dataform_medallion/definitions/05_looker_sim/   @example-org/bi-analytics-leads
+
+# Domain-Owned Gold Marts (10-Spoke Autonomous Review Boundaries)
+/02_dataform_medallion/definitions/03_gold/fct_booking_*.sqlx           @example-org/spoke-booking
+/02_dataform_medallion/definitions/03_gold/fct_detention_demurrage.sqlx @example-org/spoke-demurrage
+/02_dataform_medallion/definitions/03_gold/fct_ar_history.sqlx          @example-org/spoke-ar
+/02_dataform_medallion/definitions/03_gold/fct_mobile_*.sqlx            @example-org/spoke-mobile

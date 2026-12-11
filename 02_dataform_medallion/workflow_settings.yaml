@@ -1,0 +1,5 @@
+defaultProject: example-project-id
+defaultLocation: us-central1
+defaultDataset: silver_conformed
+defaultAssertionDataset: dataform_assertions
+dataformCoreVersion: 3.0.0

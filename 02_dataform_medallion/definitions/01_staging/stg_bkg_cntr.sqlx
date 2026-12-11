@@ -1,0 +1,25 @@
+config {
+  type: "view",
+  schema: "silver_conformed",
+  name: "stg_bkg_cntr",
+  description: "Staging view mapping TIDE container assignments to canonical columns for 5-minute schema swappability.",
+  tags: ["staging"]
+}
+
+SELECT
+  bkg_no AS booking_no,
+  cntr_no AS container_no,
+  cntr_tpsz_cd AS container_type_size_code,
+  CAST(cntr_vol_qty AS NUMERIC) AS container_volume_teu,
+  CAST(cntr_wgt AS NUMERIC) AS container_weight,
+  wgt_ut_cd AS weight_unit_code,
+  CAST(meas_qty AS NUMERIC) AS measurement_cbm,
+  meas_ut_cd AS measurement_unit_code,
+  rcv_term_cd AS receive_term_code,
+  de_term_cd AS delivery_term_code,
+  cnmv_sts_cd AS container_movement_status_code,
+  TIMESTAMP(cre_dt) AS created_at,
+  TIMESTAMP(upd_dt) AS updated_at,
+  datastream_metadata
+FROM
+  ${ref("public_tide_bkg_cntr")}

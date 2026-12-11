@@ -1,0 +1,27 @@
+config {
+  type: "view",
+  schema: "silver_conformed",
+  name: "stg_mobile_events",
+  description: "Staging view for Mobile App clickstream events with unpacked JSON extras normalized via fn_norm_upper_code (1:1 parity with cq_beacon_hot_sink).",
+  tags: ["staging", "mobile_app"]
+}
+
+SELECT
+  id AS event_id,
+  DATE(evnt_dt) AS event_date,
+  NULLIF(TRIM(user_id), '') AS user_id,
+  TRIM(device_id) AS device_id,
+  ${ref("fn_norm_upper_code")}(country_code) AS country_code,
+  TRIM(module_name) AS module_name,
+  NULLIF(TRIM(action_type), '') AS action_type,
+  -- Primary Entity and Enquiry Sub-type fields (derived per legacy mobile usage batch logic)
+  NULLIF(TRIM(entity), '') AS entity,
+  NULLIF(TRIM(skd_iqry_sub_type), '') AS skd_iqry_sub_type,
+  -- Safe JSON Unpacking using shared domain_rules macro + fn_norm_upper_code (1:1 with cq_beacon_hot_sink)
+  ${domain_rules.unpackMobileExtraJson("extra", ref("fn_norm_upper_code"))},
+  -- Sandbox Note: maps OLTP created_at; in production Datastream/Storage Write API pipelines,
+  -- use the BigQuery Bronze landing timestamp (_PARTITIONTIME / connector ingestion time) for incremental watermarks.
+  TIMESTAMP(created_at) AS ingested_at,
+  datastream_metadata
+FROM
+  ${ref("public_mob_user_actions")}

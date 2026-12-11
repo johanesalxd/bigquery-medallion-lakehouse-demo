@@ -1,0 +1,23 @@
+config {
+  type: "table",
+  schema: "silver_conformed",
+  name: "dim_country",
+  description: "Conformed country master dimension mapping ISO country codes to full country names and Regional Headquarters (RHQs).",
+  assertions: {
+    uniqueKey: ["country_code"],
+    nonNull: ["country_code", "country_name", "rhq_code"]
+  },
+  tags: ["silver", "mobile_app"]
+}
+
+WITH dedup_countries AS (
+  ${cdc_helpers.deduplicateCDC(ref("stg_master_countries"), ["country_code"])}
+)
+
+SELECT
+  country_code,
+  country_name,
+  rhq_code,
+  datastream_metadata.source_timestamp AS cdc_source_timestamp
+FROM
+  dedup_countries

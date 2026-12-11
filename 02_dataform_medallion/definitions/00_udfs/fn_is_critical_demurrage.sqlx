@@ -1,0 +1,26 @@
+config {
+  type: "operations",
+  schema: "silver_conformed",
+  name: "fn_is_critical_demurrage",
+  description: "Shared persistent BigQuery SQL UDF evaluating critical demurrage breach threshold (>= 7 overdue days or >= $1,000.00 billed). Shared between Dataform batch Silver and BigQuery Continuous Queries.",
+  hasOutput: true,
+  tags: ["silver", "udfs"]
+}
+
+-- ==============================================================================
+-- Operational Lifecycle Guardrail (Continuous Query Safety):
+--   Scheduled Dataform runs re-execute `type: "operations"` actions whenever
+--   included in the DAG. Issuing `CREATE OR REPLACE FUNCTION` on a persistent
+--   UDF actively referenced by a running BigQuery Continuous Query terminates
+--   that CQ job.
+--   Using `CREATE FUNCTION IF NOT EXISTS` keeps scheduled Dataform runs a safe
+--   no-op once deployed. Intentional UDF logic changes must be rolled out via an
+--   explicit CI/CD `CREATE OR REPLACE FUNCTION` paired with a coordinated CQ
+--   restart resuming from `end_time + 1 microsecond`.
+-- ==============================================================================
+
+CREATE FUNCTION IF NOT EXISTS ${self()}(over_days INT64, billed_amount NUMERIC)
+RETURNS BOOL
+AS (
+  COALESCE(over_days, 0) >= 7 OR COALESCE(billed_amount, NUMERIC '0') >= NUMERIC '1000.00'
+);

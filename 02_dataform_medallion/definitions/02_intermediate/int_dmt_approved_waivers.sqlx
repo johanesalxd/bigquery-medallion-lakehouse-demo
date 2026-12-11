@@ -1,0 +1,40 @@
+config {
+  type: "view",
+  schema: "silver_conformed",
+  name: "int_dmt_approved_waivers",
+  description: "Intermediate domain sub-process: deduplicates manual demurrage waiver approvals and pre-aggregates child waiver rows to charge grain before joining to charges (preventing 1:N join fan-out).",
+  tags: ["intermediate"]
+}
+
+-- ==============================================================================
+-- Intermediate Layer (int_*): Modular Legacy Stored Procedure Decomposition
+-- Isolates the approved manual waiver sub-process (analogous to legacy manual waiver approval sub-process)
+-- from the final conformed demurrage fact (fct_demurrage_charges).
+-- ==============================================================================
+
+WITH dedup_mnu_raw AS (
+  ${cdc_helpers.deduplicateCDC(
+    ref("stg_dmt_mnu"),
+    ["server_id", "container_no", "container_cycle_no", "tariff_code", "charge_sequence_no", "request_sequence_no"],
+    "waiver_approval_status = 'A'"
+  )}
+)
+
+SELECT
+  server_id,
+  container_no,
+  container_cycle_no,
+  tariff_code,
+  charge_sequence_no,
+  SUM(discount_amount) AS discount_amount,
+  MAX(waiver_approval_status) AS waiver_approval_status,
+  ARRAY_AGG(approved_by_user_id IGNORE NULLS ORDER BY approved_at DESC LIMIT 1)[SAFE_OFFSET(0)] AS approved_by_user_id,
+  MAX(approved_at) AS approved_at
+FROM
+  dedup_mnu_raw
+GROUP BY
+  server_id,
+  container_no,
+  container_cycle_no,
+  tariff_code,
+  charge_sequence_no

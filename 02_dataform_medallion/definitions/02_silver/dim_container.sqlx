@@ -1,0 +1,44 @@
+config {
+  type: "table",
+  schema: "silver_conformed",
+  name: "dim_container",
+  description: "Conformed container dimension tracking assigned containers, specifications, and movement milestones.",
+  assertions: {
+    uniqueKey: ["booking_no", "container_no"],
+    nonNull: ["booking_no", "container_no"]
+  },
+  tags: ["silver"]
+}
+
+WITH dedup_cntr AS (
+  ${cdc_helpers.deduplicateCDC(ref("stg_bkg_cntr"), ["booking_no", "container_no"])}
+)
+
+SELECT
+  booking_no,
+  container_no,
+  container_type_size_code,
+  CASE
+    WHEN container_type_size_code LIKE 'D%' THEN 'Dry Standard'
+    WHEN container_type_size_code LIKE 'R%' THEN 'Reefer'
+    WHEN container_type_size_code LIKE 'F%' THEN 'Flat Rack'
+    WHEN container_type_size_code LIKE 'O%' THEN 'Open Top'
+    ELSE 'Special'
+  END AS container_category_desc,
+  container_volume_teu,
+  container_weight AS container_weight_kg,
+  measurement_cbm,
+  container_movement_status_code,
+  CASE container_movement_status_code
+    WHEN 'OP' THEN 'Ordered/Allocated'
+    WHEN 'OC' THEN 'Gate-in Container Yard'
+    WHEN 'VL' THEN 'Vessel Loaded'
+    WHEN 'VD' THEN 'Vessel Discharged'
+    WHEN 'MT' THEN 'Empty Returned'
+    ELSE 'In Transit'
+  END AS container_movement_status_desc,
+  created_at,
+  updated_at,
+  datastream_metadata.source_timestamp AS cdc_source_timestamp
+FROM
+  dedup_cntr

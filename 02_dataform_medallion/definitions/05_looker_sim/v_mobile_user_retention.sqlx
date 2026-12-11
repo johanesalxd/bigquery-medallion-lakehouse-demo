@@ -1,0 +1,33 @@
+config {
+  type: "view",
+  schema: "looker_sim",
+  name: "v_mobile_user_retention",
+  description: "Looker Simulation: Device-level User Retention and GDPR Deletion Cohort Analysis anchored to dataset as-of date.",
+  tags: ["looker_sim", "mobile_app"]
+}
+
+WITH as_of AS (
+  -- Dataset-relative as-of date anchor: prevents demo data collapsing into 100% dormant per Tide Finding 3
+  SELECT MAX(last_active_date) AS max_active_date FROM ${ref("dim_mobile_user")}
+)
+
+SELECT
+  u.country_code,
+  u.country_name,
+  u.rhq_code,
+  u.is_registered_user,
+  COUNT(u.device_id) AS total_tracked_devices,
+  COUNTIF(DATE_DIFF((SELECT max_active_date FROM as_of), u.last_active_date, DAY) <= 7) AS active_within_7d_devices,
+  COUNTIF(DATE_DIFF((SELECT max_active_date FROM as_of), u.last_active_date, DAY) <= 30) AS active_within_30d_devices,
+  COUNTIF(DATE_DIFF((SELECT max_active_date FROM as_of), u.last_active_date, DAY) > 30) AS dormant_over_30d_devices,
+  ROUND(AVG(u.total_lifetime_events), 1) AS avg_lifetime_interactions,
+  -- Compliance metrics: separated into user grain and device grain per Tide Finding 12
+  COUNT(DISTINCT IF(u.deletion_requested_at IS NOT NULL, u.user_id, NULL)) AS total_users_requesting_deletion,
+  COUNTIF(u.deletion_requested_at IS NOT NULL) AS devices_with_deletion_request
+FROM
+  ${ref("dim_mobile_user")} u
+GROUP BY
+  u.country_code,
+  u.country_name,
+  u.rhq_code,
+  u.is_registered_user

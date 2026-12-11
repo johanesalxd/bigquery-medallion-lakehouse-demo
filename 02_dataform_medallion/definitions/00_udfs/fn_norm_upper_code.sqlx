@@ -1,0 +1,26 @@
+config {
+  type: "operations",
+  schema: "silver_conformed",
+  name: "fn_norm_upper_code",
+  description: "Shared persistent BigQuery SQL UDF trimming and upper-casing code strings while coercing empty strings to NULL. Shared between Dataform staging/silver and BigQuery Continuous Queries.",
+  hasOutput: true,
+  tags: ["silver", "udfs", "mobile_app"]
+}
+
+-- ==============================================================================
+-- Operational Lifecycle Guardrail (Continuous Query Safety):
+--   Scheduled Dataform runs re-execute `type: "operations"` actions whenever
+--   included in the DAG. Issuing `CREATE OR REPLACE FUNCTION` on a persistent
+--   UDF actively referenced by a running BigQuery Continuous Query terminates
+--   that CQ job.
+--   Using `CREATE FUNCTION IF NOT EXISTS` keeps scheduled Dataform runs a safe
+--   no-op once deployed. Intentional UDF logic changes must be rolled out via an
+--   explicit CI/CD `CREATE OR REPLACE FUNCTION` paired with a coordinated CQ
+--   restart resuming from `end_time + 1 microsecond`.
+-- ==============================================================================
+
+CREATE FUNCTION IF NOT EXISTS ${self()}(raw_val STRING)
+RETURNS STRING
+AS (
+  NULLIF(UPPER(TRIM(raw_val)), '')
+);

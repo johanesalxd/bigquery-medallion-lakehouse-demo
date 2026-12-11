@@ -1,0 +1,74 @@
+config {
+  type: "view",
+  schema: "silver_conformed",
+  name: "int_shipment_bookings_unioned",
+  description: "Intermediate Legacy (TIDE) + Modern (BEACON) UNION ALL coexistence facade. Projects the canonical booking contract with source_system discriminator and priority rank so downstream Silver/Gold models never rewrite during phased source migration.",
+  tags: ["intermediate", "beacon_incremental"]
+}
+
+-- ==============================================================================
+-- TIDE + BEACON Coexistence Union Facade (02_intermediate/int_shipment_bookings_unioned)
+--
+-- Purpose:
+--   During multi-quarter vessel trade cutovers, legacy TIDE and next-gen BEACON
+--   run simultaneously. Each source maps to a thin staging view (`01_staging/`)
+--   projecting the exact canonical contract columns, and this `02_intermediate/`
+--   facade unions them with a `source_system` discriminator and `source_priority`
+--   tie-breaker (`BEACON` = 1 primary < `TIDE` = 2 legacy, ordered `source_priority ASC`)
+--   so downstream incremental Silver (`fct_beacon_booking_incremental`), Gold marts,
+--   and Looker Explores never require structural rewrites when trades cut over.
+--
+-- Canonical Contract Columns:
+--   booking_id, booking_status, booking_office_code, shipper_party_id,
+--   customer_party_id, consignee_party_id, origin_port_code, destination_port_code,
+--   vessel_code, voyage_no, booking_created_date, booking_created_at,
+--   booking_updated_at, last_updated_ts, datastream_metadata,
+--   source_system, source_priority
+-- ==============================================================================
+
+SELECT
+  booking_id,
+  booking_status,
+  booking_office_code,
+  shipper_party_id,
+  customer_party_id,
+  consignee_party_id,
+  origin_port_code,
+  destination_port_code,
+  vessel_code,
+  voyage_no,
+  booking_created_date,
+  booking_created_at,
+  booking_updated_at,
+  last_updated_ts,
+  datastream_metadata,
+  'TIDE' AS source_system,
+  2 AS source_priority
+FROM
+  ${ref("tide_shipment_bookings")}
+
+/*
+-- Cutover Activation Template: uncomment once `stg_beacon_bookings` lands in Bronze
+UNION ALL
+
+SELECT
+  booking_id,
+  booking_status,
+  booking_office_code,
+  shipper_party_id,
+  customer_party_id,
+  consignee_party_id,
+  origin_port_code,
+  destination_port_code,
+  vessel_code,
+  voyage_no,
+  booking_created_date,
+  booking_created_at,
+  booking_updated_at,
+  last_updated_ts,
+  datastream_metadata,
+  'BEACON' AS source_system,
+  1 AS source_priority
+FROM
+  ${ref("stg_beacon_bookings")}
+*/

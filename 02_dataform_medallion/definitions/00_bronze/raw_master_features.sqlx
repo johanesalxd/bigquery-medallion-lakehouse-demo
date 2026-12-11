@@ -1,0 +1,7 @@
+config {
+  type: "declaration",
+  database: dataform.projectConfig.defaultDatabase,
+  schema: "bronze_cdc",
+  name: "public_master_features",
+  description: "Reference lookup table for Mobile App feature modules."
+}

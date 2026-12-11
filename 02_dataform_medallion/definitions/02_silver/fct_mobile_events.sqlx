@@ -1,0 +1,83 @@
+config {
+  type: "incremental",
+  schema: "silver_conformed",
+  name: "fct_mobile_events",
+  description: "Pattern 2 (Immutable Append-Only Event Fact): Incremental conformed mobile clickstream fact table at event/action grain with conformed country/RHQ lookups and shared domain_rules interaction flags.",
+  uniqueKey: ["event_id"],
+  bigquery: {
+    partitionBy: "event_date",
+    clusterBy: ["country_code", "rhq_code", "module_name"],
+    updatePartitionFilter: "event_date IN UNNEST(affected_event_dates)"
+  },
+  assertions: {
+    uniqueKey: ["event_id"],
+    nonNull: ["event_id", "event_date", "device_id", "country_code", "rhq_code"],
+    rowConditions: [
+      "is_p2p_search >= is_eco_route_search"
+    ]
+  },
+  tags: ["silver", "mobile_app"]
+}
+
+-- ==============================================================================
+-- Silver Pattern 2: Immutable Append-Only Event Fact (Incremental Ingestion)
+--
+-- Use When: Source events represent immutable point-in-time facts (clickstream
+-- actions, telemetry, scan logs) that do not require SCD Type 2 effective-dating.
+-- Incremental ingestion processes recent arrivals (`ingested_at >= watermark_ts`)
+-- within a dynamic partition prune window (`updatePartitionFilter`) while
+-- deduplicating retries via `uniqueKey: ["event_id"]`.
+--
+-- Watermark Anchor Note (Sandbox vs. Production):
+--   In this sandbox schema, `ingested_at` maps from OLTP `created_at` (so we apply
+--   a 24-hour safety lookback `INTERVAL 24 HOUR`). In production Datastream / Storage
+--   Write API pipelines, anchor the incremental watermark strictly on the **BigQuery
+--   Bronze landing/ingestion timestamp** (`_PARTITIONTIME` or connector landing
+--   timestamp) so multi-hour replication lag never drops late-arriving events.
+-- ==============================================================================
+
+pre_operations {
+  DECLARE watermark_ts TIMESTAMP DEFAULT (
+    ${when(incremental(),
+      `SELECT TIMESTAMP_SUB(COALESCE(MAX(ingested_at), TIMESTAMP('2020-01-01 00:00:00 UTC')), INTERVAL 24 HOUR) FROM ${self()}`,
+      `TIMESTAMP('2020-01-01 00:00:00 UTC')`)}
+  );
+  DECLARE affected_event_dates ARRAY<DATE> DEFAULT (
+    ${when(incremental(),
+      `SELECT COALESCE(ARRAY_AGG(DISTINCT event_date IGNORE NULLS), [CURRENT_DATE()]) FROM ${ref("stg_mobile_events")} WHERE ingested_at >= watermark_ts`,
+      `[CURRENT_DATE()]`)}
+  );
+}
+
+WITH dedup_events AS (
+  ${cdc_helpers.deduplicateCDC(
+    ref("stg_mobile_events"),
+    ["event_id"],
+    when(incremental(), "ingested_at >= watermark_ts", "1=1")
+  )}
+)
+
+SELECT
+  e.event_id,
+  e.event_date,
+  e.user_id,
+  e.device_id,
+  e.country_code,
+  COALESCE(c.country_name, 'UNKNOWN') AS country_name,
+  COALESCE(c.rhq_code, 'UNKNOWN') AS rhq_code,
+  e.module_name,
+  e.action_type,
+  e.entity,
+  e.skd_iqry_sub_type,
+  e.p2p_origin_port_code,
+  e.p2p_destination_port_code,
+  e.p2p_sort_by AS p2p_sort_preference,
+  e.tracking_booking_no,
+  e.emission_calculation_type,
+  ${domain_rules.mobileInteractionFlags("e")},
+  e.ingested_at,
+  e.datastream_metadata.source_timestamp AS cdc_source_timestamp
+FROM
+  dedup_events e
+LEFT JOIN
+  ${ref("dim_country")} c ON e.country_code = c.country_code

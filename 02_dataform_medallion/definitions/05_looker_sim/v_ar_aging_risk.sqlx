@@ -1,0 +1,22 @@
+config {
+  type: "view",
+  schema: "looker_sim",
+  name: "v_ar_aging_risk",
+  description: "Looker Simulation: Accounts Receivable Overdue Risk Exposure by Office and Aging Tier.",
+  tags: ["looker_sim"]
+}
+
+SELECT
+  office_code,
+  aging_bucket,
+  COUNT(invoice_key) AS total_invoices,
+  SUM(invoice_total_amount) AS total_invoiced_amount,
+  SUM(balance_amount) AS total_outstanding_exposure,
+  ROUND(AVG(days_overdue), 1) AS avg_days_overdue,
+  ROUND(AVG(collection_rate_pct), 2) AS avg_collection_rate_pct,
+  CURRENT_TIMESTAMP() AS simulated_explore_at
+FROM
+  ${ref("fct_ar_history")}
+GROUP BY
+  office_code,
+  aging_bucket

@@ -1,0 +1,15 @@
+config {
+  type: "view",
+  schema: "silver_conformed",
+  name: "stg_master_features",
+  description: "Staging view for Mobile App feature modules.",
+  tags: ["staging", "mobile_app"]
+}
+
+SELECT
+  TRIM(feature_id) AS feature_id,
+  TRIM(module_name) AS module_name,
+  TRIM(description) AS description,
+  datastream_metadata
+FROM
+  ${ref("public_master_features")}

@@ -1,0 +1,20 @@
+config {
+  type: "view",
+  schema: "silver_conformed",
+  name: "stg_dmt_pck",
+  description: "Staging view mapping TIDE demurrage tariff packages to canonical columns for 5-minute schema swappability.",
+  tags: ["staging"]
+}
+
+SELECT
+  dmdt_trf_cd AS tariff_code,
+  dmdt_de_term_cd AS delivery_term_code,
+  dmdt_cntr_tp_cd AS container_type_code,
+  dmdt_cgo_tp_cd AS cargo_type_code,
+  CAST(free_dys AS INT64) AS free_days,
+  rt_calc_tp_cd AS rate_calculation_type_code,
+  TIMESTAMP(cre_dt) AS created_at,
+  TIMESTAMP(upd_dt) AS updated_at,
+  datastream_metadata
+FROM
+  ${ref("public_tide_dmt_pck")}

@@ -1,0 +1,99 @@
+config {
+  type: "incremental",
+  schema: "gold_marts",
+  name: "fct_booking_daily_snapshot",
+  description: "State-deterministic, re-runnable, and backfillable Periodic Snapshot Fact built by joining SCD Type 2 booking history (dim_booking_scd2) against a calendar date spine on half-open [valid_from, valid_to) intervals. Strictly RLS-free in storage for BI Engine.",
+  uniqueKey: ["snapshot_date", "booking_no"],
+  bigquery: {
+    partitionBy: "snapshot_date",
+    clusterBy: ["booking_office_code", "booking_status_code"],
+    updatePartitionFilter: "snapshot_date >= DATE_SUB(snapshot_anchor, INTERVAL 7 DAY)"
+  },
+  assertions: {
+    uniqueKey: ["snapshot_date", "booking_no"],
+    nonNull: ["snapshot_date", "booking_no", "booking_status_code"]
+  },
+  tags: ["gold", "snapshots", "spoke_booking"]
+}
+
+-- ==============================================================================
+-- State-Deterministic Periodic Snapshot Fact: Silver SCD Type 2 + Calendar Date Spine
+--
+-- Why This Pattern Is State-Deterministic, Re-Runnable, and Backfillable:
+--   Unlike an anti-pattern snapshot (`SELECT CURRENT_DATE(), * FROM dim_booking`
+--   on a Type 1 overwrite table), which silently corrupts history if missed or
+--   re-run later, this model anchors every `snapshot_date` to its deterministic
+--   end-of-day cutoff (`23:59:59.999999 Asia/Singapore`) and evaluates the
+--   half-open valid-time interval against `dim_booking_scd2`:
+--     `s.valid_from <= d.end_of_day_ts AND (s.valid_to IS NULL OR d.end_of_day_ts < s.valid_to)`
+--   Business attributes are state-deterministic for any `snapshot_date` within the
+--   180-day active operational window (`mart_refreshed_at` records ETL execution audit time).
+--   A single `snapshot_anchor` variable is declared in `pre_operations` so midnight
+--   rollovers in `Asia/Singapore` never cause a 1-day gap between the `DELETE`
+--   restatement window, `updatePartitionFilter`, and `GENERATE_DATE_ARRAY`.
+--   Failure-Window Disclosure: Because `pre_operations` DELETE runs prior to Dataform's
+--   MERGE, if the MERGE fails mid-job the 7-day restatement window remains empty until
+--   the next scheduled run completes.
+--
+-- Lifecycle Retention Boundary (Preventing Unbounded Terminal Snapshot Growth):
+--   - Cancelled bookings (`booking_status_code = 'X'`) are emitted ONLY on the date
+--     they entered cancelled status (`DATE(s.valid_from, 'Asia/Singapore') = d.snapshot_date`)
+--     rather than repeating indefinitely across future calendar days.
+--   - Active/open bookings are bounded to a 180-day active operational horizon from
+--     `COALESCE(booking_created_at, valid_from)` so NULL `booking_created_at` never
+--     silently drops a booking (`d.snapshot_date <= DATE_ADD(COALESCE(DATE(s.booking_created_at, 'Asia/Singapore'), DATE(s.valid_from, 'Asia/Singapore')), INTERVAL 180 DAY)`).
+-- ==============================================================================
+
+pre_operations {
+  DECLARE snapshot_anchor DATE DEFAULT CURRENT_DATE('Asia/Singapore');
+  ${when(incremental(),
+    `DELETE FROM ${self()} WHERE snapshot_date >= DATE_SUB(snapshot_anchor, INTERVAL 7 DAY);`
+  )}
+}
+
+WITH date_spine AS (
+  SELECT
+    snapshot_date,
+    TIMESTAMP(DATETIME(snapshot_date, TIME '23:59:59.999999'), 'Asia/Singapore') AS end_of_day_ts
+  FROM
+    UNNEST(
+      GENERATE_DATE_ARRAY(
+        ${when(incremental(),
+          `DATE_SUB(snapshot_anchor, INTERVAL 7 DAY)`,
+          `LEAST(GREATEST(COALESCE((SELECT DATE(MIN(valid_from), 'Asia/Singapore') FROM ${ref("dim_booking_scd2")}), DATE_SUB(snapshot_anchor, INTERVAL 30 DAY)), DATE '2020-01-01'), snapshot_anchor)`
+        )},
+        snapshot_anchor
+      )
+    ) AS snapshot_date
+)
+
+SELECT
+  d.snapshot_date,
+  d.end_of_day_ts,
+  s.booking_no,
+  s.booking_version_sk,
+  s.booking_status_code,
+  s.booking_status_desc,
+  s.booking_office_code,
+  s.customer_id,
+  s.por_code,
+  s.pol_code,
+  s.pod_code,
+  s.del_code,
+  s.vessel_code,
+  s.voyage_no,
+  s.valid_from AS version_valid_from,
+  s.valid_to AS version_valid_to,
+  CURRENT_TIMESTAMP() AS mart_refreshed_at
+FROM
+  date_spine d
+INNER JOIN
+  ${ref("dim_booking_scd2")} s
+  ON s.valid_from <= d.end_of_day_ts
+  AND (s.valid_to IS NULL OR d.end_of_day_ts < s.valid_to)
+WHERE
+  (s.booking_status_code != 'X' OR DATE(s.valid_from, 'Asia/Singapore') = d.snapshot_date)
+  AND d.snapshot_date <= DATE_ADD(
+    COALESCE(DATE(s.booking_created_at, 'Asia/Singapore'), DATE(s.valid_from, 'Asia/Singapore')),
+    INTERVAL 180 DAY
+  )

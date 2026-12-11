@@ -1,0 +1,7 @@
+config {
+  type: "declaration",
+  database: dataform.projectConfig.defaultDatabase,
+  schema: "bronze_cdc",
+  name: "public_mob_user_actions",
+  description: "Raw append-only CDC stream from Cloud SQL for Mobile App user clickstream actions and searches."
+}

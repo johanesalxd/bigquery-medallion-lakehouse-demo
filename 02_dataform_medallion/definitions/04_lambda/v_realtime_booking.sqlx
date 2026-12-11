@@ -1,0 +1,90 @@
+config {
+  type: "view",
+  schema: "silver_conformed",
+  name: "v_realtime_booking",
+  description: "Real-time Lambda View uniting compacted Silver bookings with uncompacted fresh Bronze CDC events via Speed-Priority Anti-Join (WHERE NOT EXISTS on Batch). Handles real-time INSERT, UPDATE, and DELETE tombstones with source_timestamp newer than the Silver watermark; out-of-order CDC records arriving below the watermark are reconciled upon the next scheduled batch rebuild.",
+  tags: ["lambda"]
+}
+
+WITH batch_silver AS (
+  SELECT
+    booking_no,
+    booking_status_code,
+    booking_status_desc,
+    booking_office_code,
+    customer_id,
+    pol_code,
+    pod_code,
+    vessel_code,
+    voyage_no,
+    booking_created_at,
+    booking_updated_at,
+    sla_target_met_bool,
+    'BATCH_SILVER' AS data_source_layer,
+    cdc_source_timestamp
+  FROM
+    ${ref("dim_booking")}
+),
+-- Step 1: Deduplicate ONLY the unmerged Speed delta (O(Speed) window sort, never O(Batch + Speed))
+-- Keep _rn = 1 BEFORE filtering DELETEs so delete tombstones are captured, and carry forward
+-- sla_target_met_bool from batch_silver on real-time UPDATEs
+ranked_bronze_stream AS (
+  SELECT
+    s.booking_no,
+    s.booking_status_code,
+    ${domain_rules.bookingStatusDesc("s.booking_status_code", "'Fresh Ingestion'")} AS booking_status_desc,
+    s.booking_office_code,
+    CONCAT(s.customer_country_code, '-', CAST(s.customer_sequence_no AS STRING)) AS customer_id,
+    s.pol_code,
+    s.pod_code,
+    s.vessel_code,
+    s.voyage_no,
+    s.booking_created_at,
+    s.booking_updated_at,
+    b.sla_target_met_bool,
+    'STREAM_BRONZE' AS data_source_layer,
+    s.datastream_metadata.source_timestamp AS cdc_source_timestamp,
+    s.datastream_metadata.change_type AS cdc_change_type,
+    ROW_NUMBER() OVER (
+      PARTITION BY s.booking_no
+      ORDER BY 
+        s.datastream_metadata.source_timestamp DESC,
+        ${cdc_helpers.zeroPadLsnSql("s.datastream_metadata.change_sequence_number")} DESC,
+        ${cdc_helpers.changeTypeRankSql("s.datastream_metadata.change_type")} DESC
+    ) AS _rn
+  FROM
+    ${ref("stg_bkg_master")} s
+  LEFT JOIN
+    batch_silver b ON b.booking_no = s.booking_no
+  WHERE
+    s.datastream_metadata.source_timestamp > (SELECT COALESCE(MAX(cdc_source_timestamp), 0) FROM batch_silver)
+),
+-- All unique keys touched (Inserted, Updated, OR Deleted) in real time since last Batch run
+latest_speed_keys AS (
+  SELECT * FROM ranked_bronze_stream WHERE _rn = 1
+),
+-- Live Speed rows to emit (excluding DELETE tombstones)
+latest_bronze_stream AS (
+  SELECT
+    * EXCEPT(_rn, cdc_change_type, cdc_source_timestamp)
+  FROM
+    latest_speed_keys
+  WHERE
+    cdc_change_type IS NULL OR cdc_change_type NOT IN ('DELETE', 'UPDATE-DELETE')
+)
+
+-- Step 2: Emit Batch rows, EXCLUDING any key modified or deleted in the Speed layer (Speed-Priority Anti-Join)
+SELECT
+  * EXCEPT(cdc_source_timestamp)
+FROM
+  batch_silver b
+WHERE
+  NOT EXISTS (
+    SELECT 1 FROM latest_speed_keys s WHERE s.booking_no = b.booking_no
+  )
+
+UNION ALL
+
+-- Step 3: Append fresh/updated Speed winners (excluding DELETE tombstones)
+SELECT * FROM latest_bronze_stream
+

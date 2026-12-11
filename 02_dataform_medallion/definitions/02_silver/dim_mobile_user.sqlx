@@ -1,0 +1,61 @@
+config {
+  type: "table",
+  schema: "silver_conformed",
+  name: "dim_mobile_user",
+  description: "Conformed mobile device & user dimension at device_id grain (shift-left) with true last_active_date, 100% active device coverage, and cryptographic PII pseudonymization at rest. Serves as the user/device retention anchor for Looker modeling.",
+  assertions: {
+    uniqueKey: ["device_id"],
+    nonNull: ["device_id", "first_active_date", "last_active_date"],
+    rowConditions: [
+      "total_lifetime_events > 0",
+      "last_active_date >= first_active_date"
+    ]
+  },
+  tags: ["silver", "mobile_app"]
+}
+
+WITH device_activity AS (
+  SELECT
+    device_id,
+    MAX(user_id) AS user_id,
+    MIN(event_date) AS first_active_date,
+    MAX(event_date) AS last_active_date,
+    COUNT(event_id) AS total_lifetime_events,
+    -- Most recent interaction origin country
+    ARRAY_AGG(country_code ORDER BY event_date DESC)[OFFSET(0)] AS last_seen_country_code
+  FROM
+    ${ref("stg_mobile_events")}
+  GROUP BY
+    device_id
+),
+
+dedup_profiles AS (
+  ${cdc_helpers.deduplicateCDC(ref("stg_user_profiles"), ["user_id"])}
+)
+
+SELECT
+  d.device_id,
+  d.user_id,
+  CASE WHEN d.user_id IS NOT NULL THEN TRUE ELSE FALSE END AS is_registered_user,
+  p.ecm_user_id,
+  p.customer_code,
+  COALESCE(p.company_country_code, d.last_seen_country_code) AS country_code,
+  COALESCE(c.country_name, 'UNKNOWN') AS country_name,
+  COALESCE(c.rhq_code, 'UNKNOWN') AS rhq_code,
+  -- Cryptographic PII Pseudonymization at Rest (PII Compliance: No raw plaintext PII stored in Silver tables)
+  TO_HEX(SHA256(LOWER(TRIM(p.email)))) AS email_hash,
+  CASE 
+    WHEN p.display_name IS NOT NULL THEN CONCAT(SUBSTR(TRIM(p.display_name), 1, 1), '***') 
+    ELSE NULL 
+  END AS display_name_masked,
+  p.deletion_requested_at,
+  d.first_active_date,
+  d.last_active_date,
+  d.total_lifetime_events,
+  CURRENT_TIMESTAMP() AS conformed_at
+FROM
+  device_activity d
+LEFT JOIN
+  dedup_profiles p ON d.user_id = p.user_id
+LEFT JOIN
+  ${ref("dim_country")} c ON COALESCE(p.company_country_code, d.last_seen_country_code) = c.country_code

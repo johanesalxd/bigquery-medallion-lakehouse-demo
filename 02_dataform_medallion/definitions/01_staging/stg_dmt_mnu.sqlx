@@ -1,0 +1,27 @@
+config {
+  type: "view",
+  schema: "silver_conformed",
+  name: "stg_dmt_mnu",
+  description: "Staging view mapping TIDE manual waiver/discount approvals to canonical columns for 5-minute schema swappability.",
+  tags: ["staging"]
+}
+
+SELECT
+  svr_id AS server_id,
+  cntr_no AS container_no,
+  CAST(cntr_cyc_no AS INT64) AS container_cycle_no,
+  dmdt_trf_cd AS tariff_code,
+  CAST(chg_seq AS INT64) AS charge_sequence_no,
+  CAST(rqst_seq AS INT64) AS request_sequence_no,
+  dmdt_expt_rqst_sts_cd AS waiver_approval_status,
+  sc_no AS service_contract_no,
+  rfa_no AS rate_filing_no,
+  prop_no AS proposal_no,
+  cust_cnt_cd AS customer_country_code,
+  CAST(cust_seq AS INT64) AS customer_sequence_no,
+  prog_usr_id AS approved_by_user_id,
+  TIMESTAMP(prog_dt) AS approved_at,
+  CAST(dc_amt AS NUMERIC) AS discount_amount,
+  datastream_metadata
+FROM
+  ${ref("public_tide_dmt_mnu")}

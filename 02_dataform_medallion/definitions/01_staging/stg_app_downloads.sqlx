@@ -1,0 +1,18 @@
+config {
+  type: "view",
+  schema: "silver_conformed",
+  name: "stg_app_downloads",
+  description: "Staging view for App Store downloads by platform and country.",
+  tags: ["staging", "mobile_app"]
+}
+
+SELECT
+  id AS download_id,
+  DATE(download_date) AS download_date,
+  UPPER(TRIM(country_code)) AS country_code,
+  LOWER(TRIM(platform)) AS platform,
+  CAST(download_count AS INT64) AS download_count,
+  TIMESTAMP(created_at) AS ingested_at,
+  datastream_metadata
+FROM
+  ${ref("public_mob_app_downloads")}

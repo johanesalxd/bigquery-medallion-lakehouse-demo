@@ -1,0 +1,154 @@
+config {
+  type: "table",
+  schema: "gold_marts",
+  name: "fct_mobile_app_usage_mart",
+  description: "Centralized Gold Star Mart for Mobile App Usage and Acquisition analytics. Features record_type discriminator, pre-joined calendar attributes, HyperLogLog sketches for non-inflating device counts, and RLS-free storage for sub-second BI Engine acceleration.",
+  bigquery: {
+    partitionBy: "event_date",
+    clusterBy: ["rhq_code", "record_type", "module_name"]
+  },
+  assertions: {
+    nonNull: ["event_date", "country_code", "rhq_code", "record_type", "module_name"],
+    rowConditions: [
+      "total_p2p_searches >= total_eco_route_searches",
+      "total_downloads_incl_apk = total_android_downloads + total_ios_downloads + total_apk_downloads"
+    ]
+  },
+  tags: ["gold", "mobile_app", "spoke_mobile"]
+}
+
+WITH event_agg AS (
+  SELECT
+    e.event_date,
+    e.country_code,
+    e.country_name,
+    e.rhq_code,
+    'INTERACTION_EVENT' AS record_type,
+    e.module_name,
+    COALESCE(e.action_type, 'None') AS action_type,
+    e.p2p_origin_port_code,
+    e.p2p_destination_port_code,
+    e.p2p_sort_preference,
+    COUNT(e.event_id) AS total_clicks,
+    HLL_COUNT.INIT(e.device_id) AS distinct_devices_sketch,
+    SUM(e.is_p2p_search) AS total_p2p_searches,
+    SUM(e.is_eco_route_search) AS total_eco_route_searches,
+    SUM(e.is_co2_sort) AS total_co2_sorted_searches,
+    SUM(e.is_eco_route_active) AS total_eco_route_active_searches,
+    SUM(e.is_eco_direct_visit) AS total_eco_calculator_visits,
+    SUM(e.is_eco_calc_click) AS total_eco_calc_clicks,
+    SUM(e.is_ocr_scan) AS total_ocr_scans,
+    SUM(e.is_reminder_action) AS total_reminder_actions,
+    0 AS total_android_downloads,
+    0 AS total_ios_downloads,
+    0 AS total_apk_downloads,
+    0 AS total_downloads_incl_apk,
+    0 AS total_downloads_excl_apk
+  FROM
+    ${ref("fct_mobile_events")} e
+  GROUP BY
+    e.event_date,
+    e.country_code,
+    e.country_name,
+    e.rhq_code,
+    e.module_name,
+    COALESCE(e.action_type, 'None'),
+    e.p2p_origin_port_code,
+    e.p2p_destination_port_code,
+    e.p2p_sort_preference
+),
+
+download_agg AS (
+  SELECT
+    d.download_date AS event_date,
+    d.country_code,
+    d.country_name,
+    d.rhq_code,
+    'APP_STORE_DOWNLOAD' AS record_type,
+    'App Store Download' AS module_name,
+    'Download' AS action_type,
+    CAST(NULL AS STRING) AS p2p_origin_port_code,
+    CAST(NULL AS STRING) AS p2p_destination_port_code,
+    CAST(NULL AS STRING) AS p2p_sort_preference,
+    0 AS total_clicks,
+    CAST(NULL AS BYTES) AS distinct_devices_sketch,
+    0 AS total_p2p_searches,
+    0 AS total_eco_route_searches,
+    0 AS total_co2_sorted_searches,
+    0 AS total_eco_route_active_searches,
+    0 AS total_eco_calculator_visits,
+    0 AS total_eco_calc_clicks,
+    0 AS total_ocr_scans,
+    0 AS total_reminder_actions,
+    SUM(d.android_download_count) AS total_android_downloads,
+    SUM(d.ios_download_count) AS total_ios_downloads,
+    SUM(d.apk_download_count) AS total_apk_downloads,
+    SUM(d.download_count) AS total_downloads_incl_apk,
+    SUM(d.android_download_count + d.ios_download_count) AS total_downloads_excl_apk
+  FROM
+    ${ref("fct_mobile_downloads")} d
+  GROUP BY
+    d.download_date,
+    d.country_code,
+    d.country_name,
+    d.rhq_code
+),
+
+combined_mart AS (
+  SELECT * FROM event_agg
+  UNION ALL
+  SELECT * FROM download_agg
+)
+
+SELECT
+  m.event_date,
+  m.country_code,
+  m.country_name,
+  m.rhq_code,
+  m.record_type,
+  m.module_name,
+  m.action_type,
+  m.p2p_origin_port_code,
+  m.p2p_destination_port_code,
+  m.p2p_sort_preference,
+  -- Conformed Calendar & Fiscal Accounting attributes (Shift-Left from calendar dimension)
+  cal.bse_yr AS calendar_year,
+  cal.bse_yrqtr AS calendar_year_quarter,
+  cal.yrqtr_desc AS calendar_quarter_desc,
+  cal.bse_yrmon AS calendar_year_month,
+  cal.yrmon_desc AS calendar_month_desc,
+  cal.bse_yrwk AS calendar_year_week,
+  cal.yrwk_desc AS calendar_week_desc,
+  cal.iso_yrwk AS iso_year_week,
+  cal.iso_yrwk_desc AS iso_week_desc,
+  cal.bse_accyr AS accounting_year,
+  cal.bse_accqtr AS accounting_quarter,
+  cal.accqtr_desc AS accounting_quarter_desc,
+  cal.bse_mrkyr AS marketing_year,
+  cal.bse_mrkqtr AS marketing_quarter,
+  cal.mrkqtr_desc AS marketing_quarter_desc,
+  cal.tide_yr AS tide_year,
+  cal.tide_qtr AS tide_quarter,
+  cal.tide_qtr_desc AS tide_quarter_desc,
+  -- Additive Interaction Metrics
+  m.total_clicks,
+  m.distinct_devices_sketch,
+  m.total_p2p_searches,
+  m.total_eco_route_searches,
+  m.total_co2_sorted_searches,
+  m.total_eco_route_active_searches,
+  m.total_eco_calculator_visits,
+  m.total_eco_calc_clicks,
+  m.total_ocr_scans,
+  m.total_reminder_actions,
+  -- Additive Acquisition Metrics
+  m.total_android_downloads,
+  m.total_ios_downloads,
+  m.total_apk_downloads,
+  m.total_downloads_incl_apk,
+  m.total_downloads_excl_apk,
+  CURRENT_TIMESTAMP() AS mart_refreshed_at
+FROM
+  combined_mart m
+LEFT JOIN
+  ${ref("dim_calendar_period")} cal ON m.event_date = cal.bse_dt

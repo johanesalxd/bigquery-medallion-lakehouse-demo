@@ -1,0 +1,32 @@
+config {
+  type: "view",
+  schema: "silver_conformed",
+  name: "stg_bkg_master",
+  description: "Staging view mapping TIDE booking master to canonical columns for 5-minute schema swappability.",
+  tags: ["staging"]
+}
+
+SELECT
+  bkg_no AS booking_no,
+  bkg_sts_cd AS booking_status_code,
+  bkg_ofc_cd AS booking_office_code,
+  cust_cnt_cd AS customer_country_code,
+  cust_seq AS customer_sequence_no,
+  shpr_cnt_cd AS shipper_country_code,
+  shpr_seq AS shipper_sequence_no,
+  cnee_cnt_cd AS consignee_country_code,
+  cnee_seq AS consignee_sequence_no,
+  por_cd AS por_code,
+  pol_cd AS pol_code,
+  pod_cd AS pod_code,
+  del_cd AS del_code,
+  rcv_term_cd AS receive_term_code,
+  de_term_cd AS delivery_term_code,
+  vsl_cd AS vessel_code,
+  skd_voy_no AS voyage_no,
+  skd_dir_cd AS direction_code,
+  TIMESTAMP(bkg_cre_dt) AS booking_created_at,
+  TIMESTAMP(bkg_upd_dt) AS booking_updated_at,
+  datastream_metadata
+FROM
+  ${ref("public_tide_bkg_master")}

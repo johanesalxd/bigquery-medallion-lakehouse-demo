@@ -1,0 +1,174 @@
+config {
+  type: "view",
+  schema: "silver_conformed",
+  name: "stg_calendar_period",
+  description: "Staging view deriving all 28 conformed calendar and accounting period attributes.",
+  tags: ["staging", "mobile_app"]
+}
+
+WITH parsed_base AS (
+  SELECT
+    COALESCE(
+      SAFE.PARSE_DATE('%Y%m%d', CAST(bse_dt AS STRING)),
+      SAFE.PARSE_DATE('%Y-%m-%d', CAST(bse_dt AS STRING)),
+      SAFE_CAST(bse_dt AS DATE)
+    ) AS base_date,
+    CAST(bse_dt AS STRING) AS bse_dt_str,
+    CAST(bse_yr AS INT64) AS calendar_year,
+    TRIM(CAST(bse_yrqtr AS STRING)) AS calendar_year_quarter,
+    TRIM(yrqtr_desc) AS calendar_quarter_desc,
+    CAST(bse_yrmon AS INT64) AS calendar_year_month,
+    TRIM(yrmon_desc) AS calendar_month_desc,
+    CAST(bse_yrwk AS INT64) AS calendar_year_week,
+    TRIM(yrwk_desc) AS calendar_week_desc,
+    CAST(iso_yrwk AS INT64) AS iso_year_week,
+    TRIM(iso_yrwk_desc) AS iso_week_desc,
+    -- Inner calculation fields for marketing period derivation
+    SUBSTR(CAST(bse_yrwk AS STRING), 1, 4) AS inner_bse_mrkyr,
+    CASE
+      WHEN CAST(SUBSTR(CAST(bse_yrwk AS STRING), 5, 2) AS INT64) <= 13 THEN
+        CASE
+          WHEN CEIL(MOD(CAST(SUBSTR(CAST(bse_yrwk AS STRING), 5, 2) AS INT64), 13) / 4) = 1 THEN '01'
+          WHEN CEIL(MOD(CAST(SUBSTR(CAST(bse_yrwk AS STRING), 5, 2) AS INT64), 13) / 4) = 2 THEN '02'
+          ELSE '03'
+        END
+      WHEN CAST(SUBSTR(CAST(bse_yrwk AS STRING), 5, 2) AS INT64) <= 26 THEN
+        CASE
+          WHEN CEIL(MOD(CAST(SUBSTR(CAST(bse_yrwk AS STRING), 5, 2) AS INT64), 13) / 4) = 1 THEN '04'
+          WHEN CEIL(MOD(CAST(SUBSTR(CAST(bse_yrwk AS STRING), 5, 2) AS INT64), 13) / 4) = 2 THEN '05'
+          ELSE '06'
+        END
+      WHEN CAST(SUBSTR(CAST(bse_yrwk AS STRING), 5, 2) AS INT64) <= 39 THEN
+        CASE
+          WHEN CEIL(MOD(CAST(SUBSTR(CAST(bse_yrwk AS STRING), 5, 2) AS INT64), 13) / 4) = 1 THEN '07'
+          WHEN CEIL(MOD(CAST(SUBSTR(CAST(bse_yrwk AS STRING), 5, 2) AS INT64), 13) / 4) = 2 THEN '08'
+          ELSE '09'
+        END
+      WHEN CAST(SUBSTR(CAST(bse_yrwk AS STRING), 5, 2) AS INT64) <= 52 THEN
+        CASE
+          WHEN CEIL(MOD(CAST(SUBSTR(CAST(bse_yrwk AS STRING), 5, 2) AS INT64), 13) / 4) = 1 THEN '10'
+          WHEN CEIL(MOD(CAST(SUBSTR(CAST(bse_yrwk AS STRING), 5, 2) AS INT64), 13) / 4) = 2 THEN '11'
+          ELSE '12'
+        END
+      ELSE '12'
+    END AS mrk_yrmon,
+    CASE
+      WHEN SUBSTR(CAST(bse_yrmon AS STRING), 5, 2) > '03' THEN CAST(bse_yr AS STRING)
+      ELSE CAST((bse_yr - 1) AS STRING)
+    END AS bse_accyr_val,
+    datastream_metadata
+  FROM
+    ${ref("public_dmc_period")}
+)
+
+SELECT
+  -- 1. BSE_DT (Canonical DATE)
+  base_date AS bse_dt,
+  -- 2. BSE_YR
+  calendar_year AS bse_yr,
+  -- 3. BSE_YRQTR
+  calendar_year_quarter AS bse_yrqtr,
+  -- 4. YRQTR_DESC
+  calendar_quarter_desc AS yrqtr_desc,
+  -- 5. BSE_YRMON
+  calendar_year_month AS bse_yrmon,
+  -- 6. YRMON_DESC
+  calendar_month_desc AS yrmon_desc,
+  -- 7. BSE_YRWK
+  calendar_year_week AS bse_yrwk,
+  -- 8. YRWK_DESC
+  calendar_week_desc AS yrwk_desc,
+  -- 9. BSE_MRKYR
+  bse_accyr_val AS bse_mrkyr,
+  -- 10. BSE_MRKMON
+  CONCAT(SUBSTR(CAST(calendar_year_week AS STRING), 1, 4), mrk_yrmon) AS bse_mrkmon,
+  -- 11. MRKMON_DESC
+  CONCAT(SUBSTR(CAST(calendar_year_week AS STRING), 1, 4), '/M', mrk_yrmon) AS mrkmon_desc,
+  -- 12. BSE_MRKQTR
+  CONCAT(bse_accyr_val, CASE
+    WHEN CAST(SUBSTR(CAST(calendar_year_month AS STRING), 5, 2) AS INT64) <= 3 THEN 'Q4'
+    WHEN CAST(SUBSTR(CAST(calendar_year_month AS STRING), 5, 2) AS INT64) <= 6 THEN 'Q1'
+    WHEN CAST(SUBSTR(CAST(calendar_year_month AS STRING), 5, 2) AS INT64) <= 9 THEN 'Q2'
+    ELSE 'Q3'
+  END) AS bse_mrkqtr,
+  -- 13. MRKQTR_DESC
+  CONCAT(bse_accyr_val, '/', CASE
+    WHEN CAST(SUBSTR(CAST(calendar_year_month AS STRING), 5, 2) AS INT64) <= 3 THEN 'Q4'
+    WHEN CAST(SUBSTR(CAST(calendar_year_month AS STRING), 5, 2) AS INT64) <= 6 THEN 'Q1'
+    WHEN CAST(SUBSTR(CAST(calendar_year_month AS STRING), 5, 2) AS INT64) <= 9 THEN 'Q2'
+    ELSE 'Q3'
+  END) AS mrkqtr_desc,
+  -- 14. BSE_ACCYR
+  bse_accyr_val AS bse_accyr,
+  -- 15. BSE_ACCQTR
+  CONCAT(bse_accyr_val, CASE
+    WHEN CAST(SUBSTR(CAST(calendar_year_month AS STRING), 5, 2) AS INT64) <= 3 THEN 'Q4'
+    WHEN CAST(SUBSTR(CAST(calendar_year_month AS STRING), 5, 2) AS INT64) <= 6 THEN 'Q1'
+    WHEN CAST(SUBSTR(CAST(calendar_year_month AS STRING), 5, 2) AS INT64) <= 9 THEN 'Q2'
+    ELSE 'Q3'
+  END) AS bse_accqtr,
+  -- 16. ACCQTR_DESC
+  CONCAT(bse_accyr_val, '/', CASE
+    WHEN CAST(SUBSTR(CAST(calendar_year_month AS STRING), 5, 2) AS INT64) <= 3 THEN 'Q4'
+    WHEN CAST(SUBSTR(CAST(calendar_year_month AS STRING), 5, 2) AS INT64) <= 6 THEN 'Q1'
+    WHEN CAST(SUBSTR(CAST(calendar_year_month AS STRING), 5, 2) AS INT64) <= 9 THEN 'Q2'
+    ELSE 'Q3'
+  END) AS accqtr_desc,
+  -- 17. ACC_MRKYR
+  CASE
+    WHEN mrk_yrmon > '03' THEN inner_bse_mrkyr
+    ELSE CAST((CAST(inner_bse_mrkyr AS INT64) - 1) AS STRING)
+  END AS acc_mrkyr,
+  -- 18. ACC_MRKQTR
+  CONCAT(
+    CASE WHEN mrk_yrmon > '03' THEN inner_bse_mrkyr ELSE CAST((CAST(inner_bse_mrkyr AS INT64) - 1) AS STRING) END,
+    CASE
+      WHEN CAST(mrk_yrmon AS INT64) <= 3 THEN 'Q4'
+      WHEN CAST(mrk_yrmon AS INT64) <= 6 THEN 'Q1'
+      WHEN CAST(mrk_yrmon AS INT64) <= 9 THEN 'Q2'
+      ELSE 'Q3'
+    END
+  ) AS acc_mrkqtr,
+  -- 19. ACC_MRKQTR_DESC
+  CONCAT(
+    CASE WHEN mrk_yrmon > '03' THEN inner_bse_mrkyr ELSE CAST((CAST(inner_bse_mrkyr AS INT64) - 1) AS STRING) END,
+    '/',
+    CASE
+      WHEN CAST(mrk_yrmon AS INT64) <= 3 THEN 'Q4'
+      WHEN CAST(mrk_yrmon AS INT64) <= 6 THEN 'Q1'
+      WHEN CAST(mrk_yrmon AS INT64) <= 9 THEN 'Q2'
+      ELSE 'Q3'
+    END
+  ) AS acc_mrkqtr_desc,
+  -- 20. ISO_YRWK
+  iso_year_week AS iso_yrwk,
+  -- 21. ISO_YRWK_DESC
+  iso_week_desc AS iso_yrwk_desc,
+  -- 22. BSE_YR_DESC
+  CONCAT('CY', calendar_year) AS bse_yr_desc,
+  -- 23. TIDE_YR
+  inner_bse_mrkyr AS tide_yr,
+  -- 24. TIDE_QTR
+  CONCAT(inner_bse_mrkyr, CASE
+    WHEN CAST(mrk_yrmon AS INT64) <= 3 THEN 'Q1'
+    WHEN CAST(mrk_yrmon AS INT64) <= 6 THEN 'Q2'
+    WHEN CAST(mrk_yrmon AS INT64) <= 9 THEN 'Q3'
+    ELSE 'Q4'
+  END) AS tide_qtr,
+  -- 25. TIDE_QTR_DESC
+  CONCAT(inner_bse_mrkyr, '/', CASE
+    WHEN CAST(mrk_yrmon AS INT64) <= 3 THEN 'Q1'
+    WHEN CAST(mrk_yrmon AS INT64) <= 6 THEN 'Q2'
+    WHEN CAST(mrk_yrmon AS INT64) <= 9 THEN 'Q3'
+    ELSE 'Q4'
+  END) AS tide_qtr_desc,
+  -- 26. MON_ST_DT
+  DATE_TRUNC(base_date, MONTH) AS mon_st_dt,
+  -- 27. ISO_WK_ST_DT
+  DATE_TRUNC(base_date, ISOWEEK) AS iso_wk_st_dt,
+  -- 28. BSE_WK_ST_DT
+  DATE_TRUNC(base_date, WEEK) AS bse_wk_st_dt,
+  -- Metadata
+  datastream_metadata
+FROM
+  parsed_base

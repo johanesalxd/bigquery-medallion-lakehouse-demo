@@ -1,0 +1,110 @@
+config {
+  type: "view",
+  schema: "silver_conformed",
+  name: "v_realtime_demurrage",
+  description: "Real-time Lambda View uniting compacted Silver demurrage facts with uncompacted fresh Bronze CDC events via Speed-Priority Anti-Join (WHERE NOT EXISTS on Batch). Handles real-time INSERT, UPDATE, and DELETE tombstones with source_timestamp newer than the Silver watermark; out-of-order CDC records arriving below the watermark are reconciled upon the next scheduled batch rebuild.",
+  tags: ["lambda"]
+}
+
+WITH batch_silver AS (
+  SELECT
+    charge_id,
+    server_id,
+    container_no,
+    booking_no,
+    bill_of_lading_no,
+    tariff_code,
+    location_division_code,
+    from_yard_code,
+    from_movement_at,
+    to_yard_code,
+    to_movement_at,
+    free_time_days,
+    free_time_commence_at,
+    free_time_end_at,
+    overdue_days,
+    currency_code,
+    basic_tariff_amount,
+    manual_waiver_discount_amount,
+    net_billed_amount,
+    charge_status_code,
+    charge_status_desc,
+    waiver_status,
+    'BATCH_SILVER' AS data_source_layer,
+    cdc_source_timestamp
+  FROM
+    ${ref("fct_demurrage_charges")}
+),
+-- Step 1: Deduplicate ONLY the unmerged Speed delta (O(Speed) window sort, never O(Batch + Speed))
+-- Keep _rn = 1 BEFORE filtering DELETEs so delete tombstones are captured, and carry forward
+-- approved manual waiver discounts from batch_silver so real-time UPDATEs preserve net_billed_amount accuracy
+ranked_bronze_stream AS (
+  SELECT
+    CONCAT(c.server_id, '|', c.container_no, '|', CAST(c.container_cycle_no AS STRING), '|', c.tariff_code, '|', c.location_division_code, '|', CAST(c.charge_sequence_no AS STRING)) AS charge_id,
+    c.server_id,
+    c.container_no,
+    c.booking_no,
+    c.bill_of_lading_no,
+    c.tariff_code,
+    c.location_division_code,
+    c.from_yard_code,
+    c.from_movement_at,
+    c.to_yard_code,
+    c.to_movement_at,
+    c.free_time_days,
+    c.free_time_commence_at,
+    c.free_time_end_at,
+    c.overdue_days,
+    c.currency_code,
+    c.basic_tariff_amount,
+    c.billed_amount - COALESCE(b.manual_waiver_discount_amount, 0.00) AS net_billed_amount,
+    c.charge_status_code,
+    ${domain_rules.demurrageChargeStatusDesc("c.charge_status_code", "'Fresh Ingestion'")} AS charge_status_desc,
+    COALESCE(b.waiver_status, 'PENDING_EVALUATION') AS waiver_status,
+    'STREAM_BRONZE' AS data_source_layer,
+    c.datastream_metadata.source_timestamp AS cdc_source_timestamp,
+    c.datastream_metadata.change_type AS cdc_change_type,
+    ROW_NUMBER() OVER (
+      PARTITION BY c.server_id, c.container_no, c.container_cycle_no, c.tariff_code, c.location_division_code, c.charge_sequence_no
+      ORDER BY 
+        c.datastream_metadata.source_timestamp DESC,
+        ${cdc_helpers.zeroPadLsnSql("c.datastream_metadata.change_sequence_number")} DESC,
+        ${cdc_helpers.changeTypeRankSql("c.datastream_metadata.change_type")} DESC
+    ) AS _rn
+  FROM
+    ${ref("stg_dmt_chg")} c
+  LEFT JOIN
+    batch_silver b
+    ON b.charge_id = CONCAT(c.server_id, '|', c.container_no, '|', CAST(c.container_cycle_no AS STRING), '|', c.tariff_code, '|', c.location_division_code, '|', CAST(c.charge_sequence_no AS STRING))
+  WHERE
+    c.datastream_metadata.source_timestamp > (SELECT COALESCE(MAX(cdc_source_timestamp), 0) FROM batch_silver)
+),
+-- All unique keys touched (Inserted, Updated, OR Deleted) in real time since last Batch run
+latest_speed_keys AS (
+  SELECT * FROM ranked_bronze_stream WHERE _rn = 1
+),
+-- Live Speed rows to emit (excluding DELETE tombstones)
+latest_bronze_stream AS (
+  SELECT
+    * EXCEPT(_rn, cdc_change_type, cdc_source_timestamp)
+  FROM
+    latest_speed_keys
+  WHERE
+    cdc_change_type IS NULL OR cdc_change_type NOT IN ('DELETE', 'UPDATE-DELETE')
+)
+
+-- Step 2: Emit Batch rows, EXCLUDING any key modified or deleted in the Speed layer (Speed-Priority Anti-Join)
+SELECT
+  * EXCEPT(cdc_source_timestamp, manual_waiver_discount_amount)
+FROM
+  batch_silver b
+WHERE
+  NOT EXISTS (
+    SELECT 1 FROM latest_speed_keys s WHERE s.charge_id = b.charge_id
+  )
+
+UNION ALL
+
+-- Step 3: Append fresh/updated Speed winners (excluding DELETE tombstones)
+SELECT * FROM latest_bronze_stream
+

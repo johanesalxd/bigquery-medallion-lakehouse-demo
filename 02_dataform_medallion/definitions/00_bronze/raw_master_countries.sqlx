@@ -1,0 +1,7 @@
+config {
+  type: "declaration",
+  database: dataform.projectConfig.defaultDatabase,
+  schema: "bronze_cdc",
+  name: "public_master_countries",
+  description: "Reference lookup table mapping country codes to country names and Regional Hubs (EMEA_EU, APAC_SE, APAC_EA, AMER_NA, EMEA_ME, AMER_SA)."
+}

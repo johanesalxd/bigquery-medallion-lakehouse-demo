@@ -1,0 +1,41 @@
+config {
+  type: "table",
+  schema: "gold_marts",
+  name: "fct_ar_history",
+  description: "Star-schema Gold Mart for Accounts Receivable Aging, Overdue Risk, and Collection Status. Strictly RLS-free in storage for BI Engine.",
+  bigquery: {
+    partitionBy: "invoice_issue_date",
+    clusterBy: ["office_code", "aging_bucket"]
+  },
+  tags: ["gold", "spoke_ar"]
+}
+
+SELECT
+  r.invoice_key,
+  r.invoice_no,
+  r.booking_no,
+  r.bill_of_lading_no,
+  r.customer_id,
+  cust.customer_legal_name,
+  cust.customer_country_code,
+  r.office_code,
+  r.invoice_currency_code,
+  r.invoice_total_amount,
+  r.credited_amount,
+  r.balance_amount,
+  DATE(r.invoice_issued_at) AS invoice_issue_date,
+  r.invoice_issued_at,
+  r.invoice_due_at,
+  r.outstanding_status_code,
+  r.outstanding_status_desc,
+  r.days_overdue,
+  r.aging_bucket,
+  CASE
+    WHEN r.invoice_total_amount > 0 THEN ROUND((r.credited_amount / r.invoice_total_amount) * 100.0, 2)
+    ELSE 0.0
+  END AS collection_rate_pct,
+  CURRENT_TIMESTAMP() AS mart_refreshed_at
+FROM
+  ${ref("fct_ar_receivables")} r
+LEFT JOIN
+  ${ref("dim_customer")} cust ON r.customer_id = cust.customer_id

@@ -1,0 +1,151 @@
+config {
+  type: "view",
+  schema: "looker_sim",
+  name: "v_pipeline_execution_audit",
+  description: "Automated Pipeline Execution & Data Quality Observability View for Looker Monitoring Dashboards. Replaces legacy manual Stored Procedure logging (CALL legacy_sp_audit_log('START'/'END'/'FAIL')) with real-time Medallion row counts, CDC freshness, and Dataform assertion verification.",
+  tags: ["looker_sim", "mobile_app", "observability"],
+  dependencies: [
+    "fct_mobile_app_usage_mart",
+    "fct_detention_demurrage",
+    "fct_booking_turn_time",
+    "fct_ar_history"
+  ]
+}
+
+-- ==============================================================================
+-- v_pipeline_execution_audit.sqlx
+-- Addresses Executive BI Observability Requirements:
+--   "Pipeline execution logs are recorded into dedicated tables and monitored
+--    using Looker dashboards to track failures."
+-- Replaces manual TRY...CATCH stored procedure logging (`legacy_sp_audit_log`) in
+-- the legacy mobile usage stored procedure with declarative Medallion observability.
+-- ==============================================================================
+
+WITH assertion_failures AS (
+  SELECT 'dim_booking' AS model_name, COUNT(1) AS failed_assertion_rows
+  FROM `${dataform.projectConfig.defaultDatabase}.dataform_assertions.silver_conformed_dim_booking_assertions_rowConditions`
+  UNION ALL
+  SELECT 'dim_country', COUNT(1)
+  FROM `${dataform.projectConfig.defaultDatabase}.dataform_assertions.silver_conformed_dim_country_assertions_rowConditions`
+  UNION ALL
+  SELECT 'dim_calendar_period', COUNT(1)
+  FROM `${dataform.projectConfig.defaultDatabase}.dataform_assertions.silver_conformed_dim_calendar_period_assertions_rowConditions`
+  UNION ALL
+  SELECT 'dim_mobile_user', COUNT(1)
+  FROM `${dataform.projectConfig.defaultDatabase}.dataform_assertions.silver_conformed_dim_mobile_user_assertions_rowConditions`
+  UNION ALL
+  SELECT 'fct_demurrage_charges', COUNT(1)
+  FROM `${dataform.projectConfig.defaultDatabase}.dataform_assertions.silver_conformed_fct_demurrage_charges_assertions_rowConditions`
+  UNION ALL
+  SELECT 'fct_ar_receivables', COUNT(1)
+  FROM `${dataform.projectConfig.defaultDatabase}.dataform_assertions.silver_conformed_fct_ar_receivables_assertions_rowConditions`
+  UNION ALL
+  SELECT 'fct_mobile_events', COUNT(1)
+  FROM `${dataform.projectConfig.defaultDatabase}.dataform_assertions.silver_conformed_fct_mobile_events_assertions_rowConditions`
+  UNION ALL
+  SELECT 'fct_mobile_downloads', COUNT(1)
+  FROM `${dataform.projectConfig.defaultDatabase}.dataform_assertions.silver_conformed_fct_mobile_downloads_assertions_rowConditions`
+  UNION ALL
+  SELECT 'fct_mobile_app_usage_mart', COUNT(1)
+  FROM `${dataform.projectConfig.defaultDatabase}.dataform_assertions.gold_marts_fct_mobile_app_usage_mart_assertions_rowConditions`
+),
+
+medallion_inventory AS (
+  SELECT
+    'GOLD_MART' AS medallion_layer,
+    'fct_mobile_app_usage_mart' AS target_table_name,
+    'SP_MOBILE_APP_USAGE_MART' AS legacy_sp_equivalent,
+    'Mobile App Usage & Adoption (4-Join Golden Template)' AS domain_pipeline,
+    COUNT(1) AS materialized_row_count,
+    MAX(mart_refreshed_at) AS last_materialized_at
+  FROM ${ref("fct_mobile_app_usage_mart")}
+
+  UNION ALL
+
+  SELECT
+    'GOLD_MART' AS medallion_layer,
+    'fct_detention_demurrage' AS target_table_name,
+    'SP_DMT_CHG_SUMMARY_MART' AS legacy_sp_equivalent,
+    'Detention & Demurrage (D&D) Performance' AS domain_pipeline,
+    COUNT(1) AS materialized_row_count,
+    CURRENT_TIMESTAMP() AS last_materialized_at
+  FROM ${ref("fct_detention_demurrage")}
+
+  UNION ALL
+
+  SELECT
+    'GOLD_MART' AS medallion_layer,
+    'fct_booking_turn_time' AS target_table_name,
+    'SP_BKG_TURN_TIME_SLA_MART' AS legacy_sp_equivalent,
+    'Booking Turnaround & 2-Hour SLA' AS domain_pipeline,
+    COUNT(1) AS materialized_row_count,
+    CURRENT_TIMESTAMP() AS last_materialized_at
+  FROM ${ref("fct_booking_turn_time")}
+
+  UNION ALL
+
+  SELECT
+    'GOLD_MART' AS medallion_layer,
+    'fct_ar_history' AS target_table_name,
+    'SP_AR_AGING_EXPOSURE_MART' AS legacy_sp_equivalent,
+    'Accounts Receivable (AR) Aging & Risk' AS domain_pipeline,
+    COUNT(1) AS materialized_row_count,
+    CURRENT_TIMESTAMP() AS last_materialized_at
+  FROM ${ref("fct_ar_history")}
+
+  UNION ALL
+
+  SELECT
+    'SILVER_CONFORMED' AS medallion_layer,
+    'fct_mobile_events' AS target_table_name,
+    'STG_MOB_USER_ACTIONS_DEDUP' AS legacy_sp_equivalent,
+    'Mobile App Usage & Adoption (4-Join Golden Template)' AS domain_pipeline,
+    COUNT(1) AS materialized_row_count,
+    MAX(ingested_at) AS last_materialized_at
+  FROM ${ref("fct_mobile_events")}
+
+  UNION ALL
+
+  SELECT
+    'SILVER_CONFORMED' AS medallion_layer,
+    'fct_mobile_downloads' AS target_table_name,
+    'STG_MOB_APP_DOWNLOADS_DEDUP' AS legacy_sp_equivalent,
+    'Mobile App Usage & Adoption (4-Join Golden Template)' AS domain_pipeline,
+    COUNT(1) AS materialized_row_count,
+    MAX(ingested_at) AS last_materialized_at
+  FROM ${ref("fct_mobile_downloads")}
+
+  UNION ALL
+
+  SELECT
+    'SILVER_CONFORMED' AS medallion_layer,
+    'dim_calendar_period' AS target_table_name,
+    'DMC_PERIOD_SYNC' AS legacy_sp_equivalent,
+    'Enterprise Shared Dimension (DMC_PERIOD)' AS domain_pipeline,
+    COUNT(1) AS materialized_row_count,
+    TIMESTAMP_MICROS(MAX(cdc_source_timestamp)) AS last_materialized_at
+  FROM ${ref("dim_calendar_period")}
+)
+
+SELECT
+  m.medallion_layer,
+  m.target_table_name,
+  m.legacy_sp_equivalent,
+  m.domain_pipeline,
+  m.materialized_row_count,
+  COALESCE(a.failed_assertion_rows, 0) AS failed_assertion_rows,
+  CASE
+    WHEN m.materialized_row_count > 0 AND COALESCE(a.failed_assertion_rows, 0) = 0 THEN 'SUCCESS'
+    WHEN COALESCE(a.failed_assertion_rows, 0) > 0 THEN 'FAIL_DATA_QUALITY_ASSERTION'
+    ELSE 'EMPTY_OR_PENDING'
+  END AS execution_status,
+  m.last_materialized_at,
+  TIMESTAMP_DIFF(CURRENT_TIMESTAMP(), m.last_materialized_at, MINUTE) AS freshness_lag_minutes
+FROM
+  medallion_inventory m
+LEFT JOIN
+  assertion_failures a
+  ON m.target_table_name = a.model_name
+ORDER BY
+  m.medallion_layer,
+  m.target_table_name

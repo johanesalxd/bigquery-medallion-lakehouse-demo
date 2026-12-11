@@ -1,0 +1,95 @@
+config {
+  type: "incremental",
+  schema: "silver_conformed",
+  name: "fct_beacon_booking_incremental",
+  description: "Pattern 1 (Type 1 Incremental MERGE): Target BEACON Silver conformed incremental MERGE model consuming int_shipment_bookings_unioned with dynamic partition-pruned MERGE (affected_booking_dates), lookback watermark, and zero-padded LSN CDC ordering.",
+  tags: ["silver", "beacon_incremental"],
+  uniqueKey: ["booking_id"],
+  bigquery: {
+    partitionBy: "booking_created_date",
+    clusterBy: ["booking_status", "shipper_party_id"],
+    updatePartitionFilter: "booking_created_date IN UNNEST(affected_booking_dates)"
+  }
+}
+
+-- ==============================================================================
+-- Silver Pattern 1: Type 1 Incremental MERGE (Path A: Scheduled Incremental Batch)
+--
+-- Use When: Downstream consumers need current-state mutable entities at low latency
+-- and low cost without retaining full row-version history in the Silver table
+-- (for full valid-time version history, see Pattern 3: `dim_booking_scd2`).
+--
+-- ARCHITECTURE & OPERATIONAL PRINCIPLES:
+-- 1. Dynamic Partition-Scoped MERGE (Preventing Historical Update Duplicates):
+--    - Bookings are partitioned by `booking_created_date`, but status updates can arrive
+--      weeks after creation (`last_updated_ts`).
+--    - A static `booking_created_date >= CURRENT_DATE() - 7` filter in `updatePartitionFilter`
+--      would fail to match a 30-day-old booking in the MERGE `ON` clause and insert a duplicate.
+--    - Instead, `pre_operations` computes `affected_booking_dates` from the incoming CDC batch
+--      and passes `booking_created_date IN UNNEST(affected_booking_dates)` to `updatePartitionFilter`.
+--
+-- 2. Watermark with Safety Lookback Window:
+--    - When running incrementally (`incremental() == true`), computes `watermark_ts` from
+--      the target table's `MAX(last_updated_ts)` minus a 4-hour safety lookback window.
+--
+-- 3. Deterministic CDC Deduplication & DELETE Tombstone Handling:
+--    - Orders candidate rows by `last_updated_ts DESC`, `source_priority ASC` (`BEACON`=1 < `TIDE`=2,
+--      placed ahead of WAL LSN because LSNs across different source DBs are not comparable),
+--      zero-padded WAL LSN (`cdc_helpers.zeroPadLsnSql`), and `change_type` tie-breaker.
+--    - Filters `NOT IN ('DELETE', 'UPDATE-DELETE')` for post-image UPSERTs.
+--    - Note on Hard Deletes in Incremental MERGE: Standard Dataform `uniqueKey` MERGE performs
+--      `WHEN MATCHED THEN UPDATE` / `WHEN NOT MATCHED THEN INSERT`. To propagate physical deletes
+--      to already-materialized rows, either retain a soft-delete `is_deleted` boolean column
+--      filtered by downstream views, or issue an incremental `MERGE ... WHEN MATCHED AND is_deleted THEN DELETE`
+--      inside `post_operations` (see `dim_booking_scd2` for full tombstone closing).
+--
+-- 4. TIDE / BEACON Coexistence Facade:
+--    - Consumes `${ref("int_shipment_bookings_unioned")}`, keeping Silver/Gold/Looker
+--      completely insulated from source-system cutovers.
+-- ==============================================================================
+
+pre_operations {
+  DECLARE watermark_ts TIMESTAMP DEFAULT (
+    ${when(incremental(),
+      `SELECT TIMESTAMP_SUB(COALESCE(MAX(last_updated_ts), TIMESTAMP('2020-01-01 00:00:00 UTC')), INTERVAL 4 HOUR) FROM ${self()}`,
+      `TIMESTAMP('2020-01-01 00:00:00 UTC')`)}
+  );
+
+  DECLARE affected_booking_dates ARRAY<DATE> DEFAULT (
+    ${when(incremental(),
+      `SELECT COALESCE(ARRAY_AGG(DISTINCT booking_created_date IGNORE NULLS), [CURRENT_DATE()]) FROM ${ref("int_shipment_bookings_unioned")} WHERE last_updated_ts >= watermark_ts`,
+      `[CURRENT_DATE()]`)}
+  );
+}
+
+SELECT
+  booking_id,
+  booking_status,
+  booking_office_code,
+  shipper_party_id,
+  customer_party_id,
+  consignee_party_id,
+  origin_port_code,
+  destination_port_code,
+  vessel_code,
+  voyage_no,
+  booking_created_date,
+  booking_created_at,
+  booking_updated_at,
+  last_updated_ts,
+  datastream_metadata.change_type AS cdc_change_type,
+  datastream_metadata.source_timestamp AS cdc_source_timestamp,
+  CURRENT_TIMESTAMP() AS dwh_updated_at
+FROM
+  ${ref("int_shipment_bookings_unioned")}
+${when(incremental(), `WHERE last_updated_ts >= watermark_ts`)}
+QUALIFY
+  ROW_NUMBER() OVER (
+    PARTITION BY booking_id
+    ORDER BY
+      last_updated_ts DESC,
+      source_priority ASC,
+      ${cdc_helpers.zeroPadLsnSql("datastream_metadata.change_sequence_number")} DESC,
+      ${cdc_helpers.changeTypeRankSql("datastream_metadata.change_type")} DESC
+  ) = 1
+  AND COALESCE(datastream_metadata.change_type, 'INSERT') NOT IN ('DELETE', 'UPDATE-DELETE')

@@ -1,0 +1,34 @@
+config {
+  type: "view",
+  schema: "silver_conformed",
+  name: "tide_shipment_bookings",
+  description: "Staging abstraction mapping TIDE booking CDC events into canonical BEACON contract columns.",
+  tags: ["staging", "beacon_incremental"]
+}
+
+-- ==============================================================================
+-- TIDE to BEACON Coexistence Staging Layer:
+-- In an enterprise coexistence architecture where legacy TIDE and next-gen BEACON
+-- run simultaneously, individual source-specific staging views (stg_tide_bookings,
+-- stg_beacon_bookings) map into this canonical contract. Downstream Silver and
+-- Gold models consume this unified contract so Looker explores are rewired only once.
+-- ==============================================================================
+
+SELECT
+  bkg_no AS booking_id,
+  bkg_sts_cd AS booking_status,
+  bkg_ofc_cd AS booking_office_code,
+  CONCAT(shpr_cnt_cd, '-', CAST(shpr_seq AS STRING)) AS shipper_party_id,
+  CONCAT(cust_cnt_cd, '-', CAST(cust_seq AS STRING)) AS customer_party_id,
+  CONCAT(cnee_cnt_cd, '-', CAST(cnee_seq AS STRING)) AS consignee_party_id,
+  por_cd AS origin_port_code,
+  pod_cd AS destination_port_code,
+  vsl_cd AS vessel_code,
+  skd_voy_no AS voyage_no,
+  DATE(bkg_cre_dt) AS booking_created_date,
+  TIMESTAMP(bkg_cre_dt) AS booking_created_at,
+  TIMESTAMP(bkg_upd_dt) AS booking_updated_at,
+  COALESCE(TIMESTAMP(bkg_upd_dt), TIMESTAMP(bkg_cre_dt)) AS last_updated_ts,
+  datastream_metadata
+FROM
+  ${ref("public_tide_bkg_master")}

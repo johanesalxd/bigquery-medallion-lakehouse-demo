@@ -1,0 +1,59 @@
+config {
+  type: "table",
+  schema: "silver_conformed",
+  name: "fct_demurrage_charges",
+  description: "Conformed demurrage fact capturing accruals, pre-aggregated approved manual waivers (int_dmt_approved_waivers), shared domain_rules descriptions, and persistent critical-breach UDF evaluation.",
+  bigquery: {
+    partitionBy: "DATE(free_time_commence_at)",
+    clusterBy: ["tariff_code", "charge_status_code"]
+  },
+  assertions: {
+    uniqueKey: ["charge_id"],
+    nonNull: ["charge_id", "booking_no", "container_no"]
+  },
+  tags: ["silver"]
+}
+
+WITH dedup_chg AS (
+  ${cdc_helpers.deduplicateCDC(ref("stg_dmt_chg"), ["server_id", "container_no", "container_cycle_no", "tariff_code", "location_division_code", "charge_sequence_no"])}
+)
+
+SELECT
+  CONCAT(c.server_id, '|', c.container_no, '|', CAST(c.container_cycle_no AS STRING), '|', c.tariff_code, '|', c.location_division_code, '|', CAST(c.charge_sequence_no AS STRING)) AS charge_id,
+  c.server_id,
+  c.container_no,
+  c.container_cycle_no,
+  c.tariff_code,
+  c.location_division_code,
+  c.charge_sequence_no,
+  c.booking_no,
+  c.bill_of_lading_no,
+  c.from_yard_code,
+  c.from_movement_at,
+  c.to_yard_code,
+  c.to_movement_at,
+  c.free_time_days,
+  c.free_time_commence_at,
+  c.free_time_end_at,
+  c.overdue_days,
+  c.currency_code,
+  c.basic_tariff_amount,
+  c.discount_amount AS system_discount_amount,
+  COALESCE(m.discount_amount, 0.00) AS manual_waiver_discount_amount,
+  c.billed_amount - COALESCE(m.discount_amount, 0.00) AS net_billed_amount,
+  ${ref("fn_is_critical_demurrage")}(c.overdue_days, c.billed_amount) AS is_critical_breach_bool,
+  c.charge_status_code,
+  ${domain_rules.demurrageChargeStatusDesc("c.charge_status_code")} AS charge_status_desc,
+  COALESCE(m.waiver_approval_status, 'NONE') AS waiver_status,
+  m.approved_by_user_id AS waiver_approved_by,
+  m.approved_at AS waiver_approved_at,
+  c.datastream_metadata.source_timestamp AS cdc_source_timestamp
+FROM
+  dedup_chg c
+LEFT JOIN
+  ${ref("int_dmt_approved_waivers")} m
+  ON c.server_id = m.server_id
+  AND c.container_no = m.container_no
+  AND c.container_cycle_no = m.container_cycle_no
+  AND c.tariff_code = m.tariff_code
+  AND c.charge_sequence_no = m.charge_sequence_no

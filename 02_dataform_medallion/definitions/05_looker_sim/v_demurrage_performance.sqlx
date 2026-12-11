@@ -1,0 +1,30 @@
+config {
+  type: "view",
+  schema: "looker_sim",
+  name: "v_demurrage_performance",
+  description: "Looker Simulation: Semantic Explore View analyzing demurrage performance, waiver ratios, and revenue recovery.",
+  tags: ["looker_sim"]
+}
+
+SELECT
+  pod_code AS port_of_discharge,
+  customer_country_code,
+  customer_legal_name,
+  COUNT(DISTINCT container_no) AS total_containers_charged,
+  SUM(overdue_days) AS total_overdue_days,
+  ROUND(AVG(overdue_days), 1) AS avg_overdue_days_per_container,
+  SUM(basic_tariff_amount) AS total_gross_demurrage,
+  SUM(manual_waiver_discount_amount) AS total_waiver_discounts_granted,
+  SUM(net_billed_amount) AS total_net_billed_demurrage,
+  CASE
+    WHEN SUM(basic_tariff_amount) > 0 
+    THEN ROUND((SUM(manual_waiver_discount_amount) / SUM(basic_tariff_amount)) * 100.0, 2)
+    ELSE 0.0
+  END AS waiver_discount_rate_pct,
+  CURRENT_TIMESTAMP() AS simulated_explore_at
+FROM
+  ${ref("fct_detention_demurrage")}
+GROUP BY
+  pod_code,
+  customer_country_code,
+  customer_legal_name

@@ -1,0 +1,60 @@
+config {
+  type: "view",
+  schema: "looker_sim",
+  name: "v_mobile_app_usage_explore",
+  description: "Looker Simulation: Semantic Explore View over Gold Star Mart preserving distinct_devices_sketch and additive metrics for dynamic BI aggregation without join overhead (precision 15 HLL with ~0.6% (1.04 / sqrt(2^15)) approximation error).",
+  tags: ["looker_sim", "mobile_app"]
+}
+
+-- Semantic Explore View: projects unaggregated additive measures and HLL sketches
+-- allowing Looker and Looker Studio to dynamically compute HLL_COUNT.MERGE(distinct_devices_sketch)
+-- and SAFE_DIVIDE ratios across any user-selected dimensional slice without leaf-grain distortion.
+SELECT
+  event_date,
+  rhq_code,
+  country_code,
+  country_name,
+  record_type,
+  module_name,
+  action_type,
+  p2p_origin_port_code,
+  p2p_destination_port_code,
+  p2p_sort_preference,
+  -- Conformed Calendar & Accounting Periods
+  accounting_year,
+  accounting_quarter,
+  accounting_quarter_desc,
+  marketing_year,
+  marketing_quarter,
+  marketing_quarter_desc,
+  calendar_year,
+  calendar_year_quarter,
+  calendar_quarter_desc,
+  calendar_year_month,
+  calendar_month_desc,
+  calendar_year_week,
+  calendar_week_desc,
+  iso_year_week,
+  iso_week_desc,
+  tide_year,
+  tide_quarter,
+  tide_quarter_desc,
+  -- Additive Interaction Metrics & HLL Sketch
+  total_clicks,
+  distinct_devices_sketch,
+  total_p2p_searches,
+  total_eco_route_searches,
+  total_co2_sorted_searches,
+  total_eco_route_active_searches,
+  total_eco_calculator_visits,
+  total_eco_calc_clicks,
+  total_ocr_scans,
+  total_reminder_actions,
+  -- Additive Acquisition Metrics
+  total_android_downloads,
+  total_ios_downloads,
+  total_apk_downloads,
+  total_downloads_incl_apk,
+  total_downloads_excl_apk
+FROM
+  ${ref("fct_mobile_app_usage_mart")}

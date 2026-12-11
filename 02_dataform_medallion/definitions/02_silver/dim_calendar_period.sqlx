@@ -1,0 +1,51 @@
+config {
+  type: "table",
+  schema: "silver_conformed",
+  name: "dim_calendar_period",
+  description: "Conformed calendar and accounting period dimension containing all 28 business attributes.",
+  bigquery: {
+    clusterBy: ["bse_yr", "bse_yrqtr"]
+  },
+  assertions: {
+    uniqueKey: ["bse_dt"],
+    nonNull: ["bse_dt", "bse_yr", "bse_yrqtr", "bse_yrmon", "bse_yrwk"]
+  },
+  tags: ["silver", "mobile_app"]
+}
+
+WITH dedup_cal AS (
+  ${cdc_helpers.deduplicateCDC(ref("stg_calendar_period"), ["bse_dt"])}
+)
+
+SELECT
+  bse_dt,
+  bse_yr,
+  bse_yrqtr,
+  yrqtr_desc,
+  bse_yrmon,
+  yrmon_desc,
+  bse_yrwk,
+  yrwk_desc,
+  bse_mrkyr,
+  bse_mrkmon,
+  mrkmon_desc,
+  bse_mrkqtr,
+  mrkqtr_desc,
+  bse_accyr,
+  bse_accqtr,
+  accqtr_desc,
+  acc_mrkyr,
+  acc_mrkqtr,
+  acc_mrkqtr_desc,
+  iso_yrwk,
+  iso_yrwk_desc,
+  bse_yr_desc,
+  tide_yr,
+  tide_qtr,
+  tide_qtr_desc,
+  mon_st_dt,
+  iso_wk_st_dt,
+  bse_wk_st_dt,
+  datastream_metadata.source_timestamp AS cdc_source_timestamp
+FROM
+  dedup_cal

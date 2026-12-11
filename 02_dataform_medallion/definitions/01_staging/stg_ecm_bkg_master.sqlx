@@ -1,0 +1,19 @@
+config {
+  type: "view",
+  schema: "silver_conformed",
+  name: "stg_ecm_bkg_master",
+  description: "Staging view mapping TIDE e-commerce booking master to canonical columns for 5-minute schema swappability.",
+  tags: ["staging"]
+}
+
+SELECT
+  bkg_no AS booking_no,
+  xter_bkg_rqst_no AS external_request_no,
+  CAST(xter_bkg_rqst_seq AS INT64) AS external_request_seq,
+  xter_rqst_via_cd AS request_channel_code,
+  bkg_upld_sts_cd AS upload_status_code,
+  si_cntr_flg AS shipping_instruction_flag,
+  TIMESTAMP(xter_bkg_rqst_dt) AS external_request_at,
+  datastream_metadata
+FROM
+  ${ref("public_tide_ecm_bkg_master")}

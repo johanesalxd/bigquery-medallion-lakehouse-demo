@@ -1,0 +1,15 @@
+config {
+  type: "view",
+  schema: "silver_conformed",
+  name: "stg_master_countries",
+  description: "Staging view for master countries and Regional Headquarters (RHQs).",
+  tags: ["staging", "mobile_app"]
+}
+
+SELECT
+  UPPER(TRIM(country_code)) AS country_code,
+  TRIM(country_name) AS country_name,
+  UPPER(TRIM(rhq_code)) AS rhq_code,
+  datastream_metadata
+FROM
+  ${ref("public_master_countries")}

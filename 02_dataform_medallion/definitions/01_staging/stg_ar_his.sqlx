@@ -1,0 +1,30 @@
+config {
+  type: "view",
+  schema: "silver_conformed",
+  name: "stg_ar_his",
+  description: "Staging view mapping TIDE AR invoice history to canonical columns for 5-minute schema swappability.",
+  tags: ["staging"]
+}
+
+SELECT
+  inv_no AS invoice_no,
+  CAST(inv_seq AS INT64) AS invoice_sequence_no,
+  bkg_no AS booking_no,
+  bl_no AS bill_of_lading_no,
+  cust_cnt_cd AS customer_country_code,
+  CAST(cust_seq AS INT64) AS customer_sequence_no,
+  ofc_cd AS office_code,
+  inv_curr_cd AS invoice_currency_code,
+  CAST(inv_ttl_amt AS NUMERIC) AS invoice_total_amount,
+  CAST(cr_amt AS NUMERIC) AS credited_amount,
+  CAST(bal_amt AS NUMERIC) AS balance_amount,
+  TIMESTAMP(inv_due_dt) AS invoice_due_at,
+  TIMESTAMP(inv_iss_dt) AS invoice_issued_at,
+  TIMESTAMP(ar_if_dt) AS interface_at,
+  ar_if_no AS interface_no,
+  ots_sts_cd AS outstanding_status_code,
+  TIMESTAMP(cre_dt) AS created_at,
+  TIMESTAMP(upd_dt) AS updated_at,
+  datastream_metadata
+FROM
+  ${ref("public_tide_ar_his")}

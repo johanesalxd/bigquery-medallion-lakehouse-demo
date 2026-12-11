@@ -1,0 +1,35 @@
+config {
+  type: "view",
+  schema: "silver_conformed",
+  name: "stg_dmt_chg",
+  description: "Staging view mapping TIDE demurrage charges to canonical columns for 5-minute schema swappability.",
+  tags: ["staging"]
+}
+
+SELECT
+  svr_id AS server_id,
+  cntr_no AS container_no,
+  CAST(cntr_cyc_no AS INT64) AS container_cycle_no,
+  dmdt_trf_cd AS tariff_code,
+  dmdt_chg_loc_div_cd AS location_division_code,
+  CAST(chg_seq AS INT64) AS charge_sequence_no,
+  bkg_no AS booking_no,
+  bl_no AS bill_of_lading_no,
+  fm_mvmt_yd_cd AS from_yard_code,
+  TIMESTAMP(fm_mvmt_dt) AS from_movement_at,
+  to_mvmt_yd_cd AS to_yard_code,
+  TIMESTAMP(to_mvmt_dt) AS to_movement_at,
+  CAST(ft_dys AS INT64) AS free_time_days,
+  TIMESTAMP(ft_cmnc_dt) AS free_time_commence_at,
+  TIMESTAMP(ft_end_dt) AS free_time_end_at,
+  CAST(ovr_dys AS INT64) AS overdue_days,
+  curr_cd AS currency_code,
+  CAST(bzc_trf_amt AS NUMERIC) AS basic_tariff_amount,
+  CAST(aft_expt_dc_amt AS NUMERIC) AS discount_amount,
+  CAST(bil_amt AS NUMERIC) AS billed_amount,
+  dmdt_chg_sts_cd AS charge_status_code,
+  TIMESTAMP(cre_dt) AS created_at,
+  TIMESTAMP(upd_dt) AS updated_at,
+  datastream_metadata
+FROM
+  ${ref("public_tide_dmt_chg")}

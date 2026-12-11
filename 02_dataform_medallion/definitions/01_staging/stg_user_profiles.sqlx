@@ -1,0 +1,20 @@
+config {
+  type: "view",
+  schema: "silver_conformed",
+  name: "stg_user_profiles",
+  description: "Staging view for customer registered user profiles.",
+  tags: ["staging", "mobile_app"]
+}
+
+SELECT
+  TRIM(uuid) AS user_id,
+  NULLIF(TRIM(ecm_user_id), '') AS ecm_user_id,
+  NULLIF(TRIM(customer_code), '') AS customer_code,
+  NULLIF(UPPER(TRIM(company_country)), '') AS company_country_code,
+  NULLIF(TRIM(display_name), '') AS display_name,
+  NULLIF(LOWER(TRIM(email)), '') AS email,
+  TIMESTAMP(deletion_requested_at) AS deletion_requested_at,
+  TIMESTAMP(updated_at) AS updated_at,
+  datastream_metadata
+FROM
+  ${ref("public_user_profiles")}

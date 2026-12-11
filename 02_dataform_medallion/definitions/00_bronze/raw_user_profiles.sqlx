@@ -1,0 +1,7 @@
+config {
+  type: "declaration",
+  database: dataform.projectConfig.defaultDatabase,
+  schema: "bronze_cdc",
+  name: "public_user_profiles",
+  description: "Customer registered profile data containing e-commerce IDs and company mappings."
+}

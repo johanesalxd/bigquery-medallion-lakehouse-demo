@@ -1,0 +1,172 @@
+config {
+  type: "view",
+  schema: "silver_conformed",
+  name: "v_realtime_mobile_app_usage",
+  description: "Real-time Lambda View uniting compacted Silver mobile clickstream facts with uncompacted fresh Bronze streaming events via Speed-Priority Anti-Join (WHERE NOT EXISTS on Batch). Handles real-time INSERT, UPDATE, and DELETE tombstones with source_timestamp newer than the Silver watermark; out-of-order CDC records arriving with a source_timestamp below the Silver watermark are reconciled upon the next scheduled batch rebuild.",
+  tags: ["lambda", "mobile_app"]
+}
+
+WITH batch_silver AS (
+  SELECT
+    event_id,
+    event_date,
+    user_id,
+    device_id,
+    country_code,
+    country_name,
+    rhq_code,
+    module_name,
+    action_type,
+    entity,
+    skd_iqry_sub_type,
+    p2p_origin_port_code,
+    p2p_destination_port_code,
+    p2p_sort_preference,
+    tracking_booking_no,
+    emission_calculation_type,
+    is_p2p_search,
+    is_eco_route_search,
+    is_co2_sort,
+    is_eco_route_active,
+    is_eco_direct_visit,
+    is_eco_calc_click,
+    is_ocr_scan,
+    is_reminder_action,
+    ingested_at,
+    'BATCH_SILVER' AS data_source_layer,
+    cdc_source_timestamp
+  FROM
+    ${ref("fct_mobile_events")}
+),
+-- Step 1: Deduplicate ONLY the recent unmerged Speed partition(s) (O(Speed), never O(Batch + Speed))
+-- Rank ALL arriving operations including DELETEs so delete tombstones win _rn = 1
+ranked_bronze_stream AS (
+  SELECT
+    e.event_id,
+    e.event_date,
+    e.user_id,
+    e.device_id,
+    e.country_code,
+    COALESCE(c.country_name, 'UNKNOWN') AS country_name,
+    COALESCE(c.rhq_code, 'UNKNOWN') AS rhq_code,
+    e.module_name,
+    e.action_type,
+    e.entity,
+    e.skd_iqry_sub_type,
+    e.p2p_origin_port_code,
+    e.p2p_destination_port_code,
+    e.p2p_sort_by AS p2p_sort_preference,
+    e.tracking_booking_no,
+    e.emission_calculation_type,
+    ${domain_rules.mobileInteractionFlags("e")},
+    e.ingested_at,
+    'STREAM_BRONZE' AS data_source_layer,
+    e.datastream_metadata.source_timestamp AS cdc_source_timestamp,
+    e.datastream_metadata.change_type AS cdc_change_type,
+    ROW_NUMBER() OVER (
+      PARTITION BY e.event_id
+      ORDER BY 
+        e.datastream_metadata.source_timestamp DESC,
+        ${cdc_helpers.zeroPadLsnSql("e.datastream_metadata.change_sequence_number")} DESC,
+        ${cdc_helpers.changeTypeRankSql("e.datastream_metadata.change_type")} DESC
+    ) AS _rn
+  FROM
+    ${ref("stg_mobile_events")} e
+  LEFT JOIN
+    ${ref("dim_country")} c ON e.country_code = c.country_code
+  WHERE
+    -- Exact CDC watermark boundary: only evaluate CDC events strictly newer than latest Silver batch run.
+    -- Note: Never filter on non-PK business columns (e.g. created_at / event_date) here, because PostgreSQL
+    -- default REPLICA IDENTITY emits NULL for non-PK columns on DELETE WAL tuples; datastream_metadata.source_timestamp
+    -- is populated on all INSERT, UPDATE, and DELETE envelopes.
+    -- In production with ingestion-partitioned Bronze tables, pair with a constant rolling window for static partition pruning:
+    -- AND _PARTITIONTIME >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 24 HOUR)
+    e.datastream_metadata.source_timestamp > (SELECT COALESCE(MAX(cdc_source_timestamp), 0) FROM batch_silver)
+),
+-- All unique keys touched (Inserted, Updated, OR Deleted) in the Speed layer since the last Batch run
+latest_speed_keys AS (
+  SELECT
+    *
+  FROM
+    ranked_bronze_stream
+  WHERE
+    _rn = 1
+),
+-- Live Speed rows to emit (post-ranking suppression of DELETE tombstones)
+latest_bronze_stream AS (
+  SELECT
+    * EXCEPT(_rn, cdc_change_type, cdc_source_timestamp)
+  FROM
+    latest_speed_keys
+  WHERE
+    cdc_change_type IS NULL OR cdc_change_type NOT IN ('DELETE', 'UPDATE-DELETE')
+)
+
+-- Step 2: Emit Batch rows, EXCLUDING any key modified or deleted in the Speed layer (Speed-Priority Anti-Join)
+SELECT
+  b.event_id,
+  b.event_date,
+  b.user_id,
+  b.device_id,
+  b.country_code,
+  b.country_name,
+  b.rhq_code,
+  b.module_name,
+  b.action_type,
+  b.entity,
+  b.skd_iqry_sub_type,
+  b.p2p_origin_port_code,
+  b.p2p_destination_port_code,
+  b.p2p_sort_preference,
+  b.tracking_booking_no,
+  b.emission_calculation_type,
+  b.is_p2p_search,
+  b.is_eco_route_search,
+  b.is_co2_sort,
+  b.is_eco_route_active,
+  b.is_eco_direct_visit,
+  b.is_eco_calc_click,
+  b.is_ocr_scan,
+  b.is_reminder_action,
+  b.ingested_at,
+  b.data_source_layer
+FROM
+  batch_silver b
+WHERE
+  NOT EXISTS (
+    SELECT 1 FROM latest_speed_keys s WHERE s.event_id = b.event_id
+  )
+
+UNION ALL
+
+-- Step 3: Append fresh/updated Speed winners (excluding DELETE tombstones)
+SELECT
+  event_id,
+  event_date,
+  user_id,
+  device_id,
+  country_code,
+  country_name,
+  rhq_code,
+  module_name,
+  action_type,
+  entity,
+  skd_iqry_sub_type,
+  p2p_origin_port_code,
+  p2p_destination_port_code,
+  p2p_sort_preference,
+  tracking_booking_no,
+  emission_calculation_type,
+  is_p2p_search,
+  is_eco_route_search,
+  is_co2_sort,
+  is_eco_route_active,
+  is_eco_direct_visit,
+  is_eco_calc_click,
+  is_ocr_scan,
+  is_reminder_action,
+  ingested_at,
+  data_source_layer
+FROM
+  latest_bronze_stream
+

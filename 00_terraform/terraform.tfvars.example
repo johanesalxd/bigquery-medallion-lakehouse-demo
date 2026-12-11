@@ -1,0 +1,13 @@
+# ==============================================================================
+# terraform.tfvars.example
+# Copy to terraform.tfvars and customize for your target GCP project
+# ==============================================================================
+
+project_id             = "your-gcp-project-id"
+region                 = "us-central1"
+zone                   = "us-central1-a"
+db_instance_name       = "lakehouse-tide-oltp"
+db_tier                = "db-custom-2-7680"
+authorized_network_cidr = "0.0.0.0/0"
+datastream_stream_id   = "lakehouse-cdc-stream"
+pubsub_topic_name      = "demurrage-alerts"

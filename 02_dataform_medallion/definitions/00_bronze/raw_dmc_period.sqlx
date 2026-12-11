@@ -1,0 +1,7 @@
+config {
+  type: "declaration",
+  database: dataform.projectConfig.defaultDatabase,
+  schema: "bronze_cdc",
+  name: "public_dmc_period",
+  description: "Raw calendar dimension table for enterprise calendar and fiscal period attributes."
+}

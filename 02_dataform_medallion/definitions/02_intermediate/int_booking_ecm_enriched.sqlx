@@ -1,0 +1,54 @@
+config {
+  type: "view",
+  schema: "silver_conformed",
+  name: "int_booking_ecm_enriched",
+  description: "Intermediate domain sub-process: deduplicates TIDE booking master and e-commerce booking requests, joins them on booking_no, and calculates turnaround hours and 2-hour SLA compliance.",
+  tags: ["intermediate"]
+}
+
+-- ==============================================================================
+-- Intermediate Layer (int_*): Modular Legacy Stored Procedure Decomposition
+-- Decouples CDC deduplication and ECM turnaround calculation from final Silver
+-- presentation (dim_booking), allowing both batch and QA/audit checks to reuse
+-- the exact same turnaround SLA calculation.
+-- ==============================================================================
+
+WITH dedup_bkg AS (
+  ${cdc_helpers.deduplicateCDC(ref("stg_bkg_master"), ["booking_no"])}
+),
+dedup_ecm AS (
+  ${cdc_helpers.deduplicateCDC(ref("stg_ecm_bkg_master"), ["booking_no"])}
+)
+
+SELECT
+  b.booking_no,
+  b.booking_status_code,
+  b.booking_office_code,
+  CONCAT(b.customer_country_code, '-', CAST(b.customer_sequence_no AS STRING)) AS customer_id,
+  CONCAT(b.shipper_country_code, '-', CAST(b.shipper_sequence_no AS STRING)) AS shipper_id,
+  CONCAT(b.consignee_country_code, '-', CAST(b.consignee_sequence_no AS STRING)) AS consignee_id,
+  b.por_code,
+  b.pol_code,
+  b.pod_code,
+  b.del_code,
+  b.receive_term_code,
+  b.delivery_term_code,
+  b.vessel_code,
+  b.voyage_no,
+  b.direction_code,
+  e.external_request_no,
+  e.request_channel_code,
+  e.upload_status_code,
+  b.booking_created_at,
+  b.booking_updated_at,
+  e.external_request_at,
+  ROUND(TIMESTAMP_DIFF(b.booking_created_at, e.external_request_at, MINUTE) / 60.0, 2) AS turnaround_time_hours,
+  CASE
+    WHEN TIMESTAMP_DIFF(b.booking_created_at, e.external_request_at, MINUTE) <= 120 THEN TRUE
+    ELSE FALSE
+  END AS sla_target_met_bool,
+  b.datastream_metadata.source_timestamp AS cdc_source_timestamp
+FROM
+  dedup_bkg b
+LEFT JOIN
+  dedup_ecm e ON b.booking_no = e.booking_no

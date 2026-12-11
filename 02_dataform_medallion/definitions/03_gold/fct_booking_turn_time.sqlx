@@ -1,0 +1,62 @@
+config {
+  type: "table",
+  schema: "gold_marts",
+  name: "fct_booking_turn_time",
+  description: "Star-schema Gold Mart for Booking Turn Time & 2-Hour SLA Adherence. Strictly RLS-free in storage for BI Engine.",
+  bigquery: {
+    partitionBy: "booking_date",
+    clusterBy: ["booking_office_code", "vessel_code"]
+  },
+  tags: ["gold", "spoke_booking"]
+}
+
+SELECT
+  b.booking_no,
+  DATE(b.booking_created_at) AS booking_date,
+  b.booking_status_code,
+  b.booking_status_desc,
+  b.booking_office_code,
+  b.customer_id,
+  cust.customer_legal_name,
+  cust.customer_country_code,
+  b.por_code,
+  b.pol_code,
+  b.pod_code,
+  b.del_code,
+  b.vessel_code,
+  b.voyage_no,
+  b.request_channel_code,
+  b.external_request_at,
+  b.booking_created_at,
+  b.turnaround_time_hours,
+  b.sla_target_met_bool,
+  COUNT(cntr.container_no) AS total_containers_assigned,
+  COALESCE(SUM(cntr.container_volume_teu), 0.0) AS total_teu,
+  COALESCE(SUM(cntr.container_weight_kg), 0.0) AS total_weight_kg,
+  CURRENT_TIMESTAMP() AS mart_refreshed_at
+FROM
+  ${ref("dim_booking")} b
+LEFT JOIN
+  ${ref("dim_customer")} cust ON b.customer_id = cust.customer_id
+LEFT JOIN
+  ${ref("dim_container")} cntr ON b.booking_no = cntr.booking_no
+GROUP BY
+  b.booking_no,
+  booking_date,
+  b.booking_status_code,
+  b.booking_status_desc,
+  b.booking_office_code,
+  b.customer_id,
+  cust.customer_legal_name,
+  cust.customer_country_code,
+  b.por_code,
+  b.pol_code,
+  b.pod_code,
+  b.del_code,
+  b.vessel_code,
+  b.voyage_no,
+  b.request_channel_code,
+  b.external_request_at,
+  b.booking_created_at,
+  b.turnaround_time_hours,
+  b.sla_target_met_bool

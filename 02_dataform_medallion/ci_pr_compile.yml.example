@@ -1,0 +1,57 @@
+# ==============================================================================
+# ci_pr_compile.yml.example — GitHub Actions Pull Request Compilation Gate
+#
+# Copy to `.github/workflows/dataform_pr_compile.yml`.
+# Compiles the Dataform medallion project on every pull request modifying SQLX
+# models or JS macros so syntax errors, unresolved `${ref(...)}` targets, and
+# cyclic dependencies across any domain spoke are blocked before merge.
+# ==============================================================================
+
+name: Dataform PR Compile Gate
+
+on:
+  pull_request:
+    paths:
+      - "02_dataform_medallion/**"
+      - ".github/workflows/dataform_pr_compile.yml"
+
+jobs:
+  dataform-compile:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Verify Dataform Compilation & Cycle-Free DAG
+        run: |
+          npx --yes @dataform/cli@3.0.59 compile 02_dataform_medallion --json > /tmp/compiled_graph.json
+          python3 - <<'PY'
+          import json
+          import sys
+
+          with open("/tmp/compiled_graph.json") as f:
+              g = json.load(f)
+
+          errs = g.get("graphErrors", {}).get("compilationErrors", []) or g.get("compilationErrors", [])
+          tables = g.get("tables", [])
+          operations = g.get("operations", [])
+          assertions = g.get("assertions", [])
+          total_actions = len(tables) + len(operations) + len(assertions)
+
+          if errs:
+              print(f"ERROR: Dataform compilation errors: {errs}", file=sys.stderr)
+              sys.exit(1)
+          if total_actions == 0:
+              print("ERROR: Compiled graph contains 0 actions.", file=sys.stderr)
+              sys.exit(1)
+
+          print(
+              f"Verified 0 compilation errors across {total_actions} actions "
+              f"({len(tables)} tables/views, {len(operations)} operations, {len(assertions)} assertions)."
+          )
+          PY
